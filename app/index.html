@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>当前时间</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        padding: 0.75rem;
+        color: var(--color-text-primary, CanvasText);
+        font: 1rem/1.4 system-ui, sans-serif;
+      }
+      main {
+        padding: 1rem 1.25rem;
+        border: 1px solid var(--color-border-secondary, GrayText);
+        border-radius: 0.75rem;
+        background: var(--color-background-primary, Canvas);
+      }
+      h1 { margin: 0; font-size: 1rem; font-weight: 600; }
+      p { margin: 0.5rem 0 0; }
+      time { font-size: 2rem; font-variant-numeric: tabular-nums; }
+      [hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <main aria-labelledby="card-title" aria-live="polite">
+      <h1 id="card-title">当前时间</h1>
+      <p id="status">等待时间结果…</p>
+      <div id="result" hidden>
+        <p><time id="current-time"></time></p>
+        <p id="time-zone"></p>
+      </div>
+    </main>
+    <script type="module" src="/time-card.ts"></script>
+  </body>
+</html>
