@@ -3,8 +3,8 @@ import { pathToFileURL } from "node:url";
 import { createMcpExpressApp } from "@modelcontextprotocol/express";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createAuthentication } from "./auth.js";
-import { createTimeServer } from "./time-app.js";
+import { authenticatedEmployeeId, createAuthentication } from "./auth.js";
+import { createTimeServer, TIME_APP_URI } from "./time-app.js";
 
 export async function createHttpApplication(options: {
   apiKeys: readonly string[];
@@ -22,11 +22,12 @@ export async function createHttpApplication(options: {
   const html = await readFile(new URL("../app/index.html", import.meta.url), "utf8");
   const app = createMcpExpressApp({ host });
   const handler = toNodeHandler(createMcpHandler(
-    ({ authInfo }) => createTimeServer({ authInfo, html, timeZone }),
+    ({ authInfo }) => createTimeServer({ employeeId: authenticatedEmployeeId(authInfo), html, timeZone }),
     { legacy: "stateless" },
   ));
 
-  app.all("/mcp", createAuthentication(options.apiKeys, introspectUrl), async (request, response) => {
+  const authenticate = createAuthentication({ apiKeys: options.apiKeys, publicAppUri: TIME_APP_URI, introspectUrl });
+  app.all("/mcp", authenticate, async (request, response) => {
     await handler(request, response, request.body);
   });
   return app;

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { AuthInfo } from "@modelcontextprotocol/server";
 import type { RequestHandler } from "express";
 import { introspectEmployeeId } from "./introspection.js";
-import { TIME_APP_URI } from "./time-app.js";
 
 export function employeeIdFromHeader(value: unknown): string | undefined {
   const employeeId = typeof value === "string" ? value.trim() : "";
@@ -12,7 +12,21 @@ function keyDigest(key: string): Buffer {
   return createHash("sha256").update(key).digest();
 }
 
-export function createAuthentication(apiKeys: readonly string[], introspectUrl?: URL): RequestHandler {
+function employeeAuthInfo(clientId: "api-key" | "introspect", token: string, employeeId: string): AuthInfo {
+  return { clientId, token, scopes: [], extra: { employeeId } };
+}
+
+export function authenticatedEmployeeId(authInfo?: AuthInfo): string | undefined {
+  const employeeId = authInfo?.extra?.employeeId;
+  return typeof employeeId === "string" ? employeeId : undefined;
+}
+
+export function createAuthentication(options: {
+  apiKeys: readonly string[];
+  publicAppUri: string;
+  introspectUrl?: URL;
+}): RequestHandler {
+  const { apiKeys, publicAppUri, introspectUrl } = options;
   const keyDigests = apiKeys.filter((key) => key.trim() !== "").map(keyDigest);
 
   return async (request, response, next) => {
@@ -26,7 +40,7 @@ export function createAuthentication(apiKeys: readonly string[], introspectUrl?:
           if (timingSafeEqual(candidate, expected)) matched = true;
         }
         if (matched) {
-          request.auth = { clientId: "api-key", token: apiKey, scopes: [], extra: { employeeId } };
+          request.auth = employeeAuthInfo("api-key", apiKey, employeeId);
           next();
           return;
         }
@@ -51,7 +65,7 @@ export function createAuthentication(apiKeys: readonly string[], introspectUrl?:
       method === "tools/list" ||
       method === "ping" ||
       (typeof method === "string" && method.startsWith("notifications/")) ||
-      (method === "resources/read" && body?.params?.uri === TIME_APP_URI)
+      (method === "resources/read" && body?.params?.uri === publicAppUri)
     ) {
       next();
       return;
@@ -70,7 +84,7 @@ export function createAuthentication(apiKeys: readonly string[], introspectUrl?:
       if (token !== undefined) {
         const employeeId = await introspectEmployeeId(introspectUrl, token);
         if (employeeId !== undefined) {
-          request.auth = { clientId: "introspect", token, scopes: [], extra: { employeeId } };
+          request.auth = employeeAuthInfo("introspect", token, employeeId);
           next();
           return;
         }

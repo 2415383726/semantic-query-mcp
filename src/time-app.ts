@@ -1,4 +1,4 @@
-import { McpServer, type AuthInfo } from "@modelcontextprotocol/server";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 
 export const TIME_APP_URI = "ui://hr-mcp-admin/demo/time/app.html";
@@ -7,9 +7,9 @@ const APP_MIME_TYPE = "text/html;profile=mcp-app";
 export function createTimeServer(options: {
   html: string;
   timeZone: string;
-  authInfo?: AuthInfo;
+  employeeId?: string;
 }): McpServer {
-  const { html, timeZone, authInfo } = options;
+  const { html, timeZone, employeeId } = options;
   const server = new McpServer({ name: "hr-mcp-admin", version: "0.1.0" });
 
   server.registerResource(
@@ -30,7 +30,7 @@ export function createTimeServer(options: {
       _meta: { ui: { resourceUri: TIME_APP_URI } },
     },
     async () => {
-      if (typeof authInfo?.extra?.employeeId !== "string") {
+      if (employeeId === undefined) {
         return { isError: true, content: [{ type: "text", text: "需要已认证的工号。" }] };
       }
 
