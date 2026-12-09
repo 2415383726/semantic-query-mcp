@@ -8,11 +8,16 @@ import { createTimeServer } from "./time-app.js";
 
 export async function createHttpApplication(options: {
   apiKeys: readonly string[];
+  introspectUrl?: string;
   timeZone?: string;
   host?: string;
 }) {
   const timeZone = options.timeZone ?? "Asia/Shanghai";
   const host = options.host ?? "127.0.0.1";
+  const introspectUrl = options.introspectUrl ? new URL(options.introspectUrl) : undefined;
+  if (introspectUrl && introspectUrl.protocol !== "http:" && introspectUrl.protocol !== "https:") {
+    throw new Error("INTROSPECT_URL must use HTTP or HTTPS");
+  }
   new Intl.DateTimeFormat("en-GB", { timeZone });
   const html = await readFile(new URL("../app/index.html", import.meta.url), "utf8");
   const app = createMcpExpressApp({ host });
@@ -21,7 +26,7 @@ export async function createHttpApplication(options: {
     { legacy: "stateless" },
   ));
 
-  app.all("/mcp", createAuthentication(options.apiKeys), async (request, response) => {
+  app.all("/mcp", createAuthentication(options.apiKeys, introspectUrl), async (request, response) => {
     await handler(request, response, request.body);
   });
   return app;
@@ -33,6 +38,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const app = await createHttpApplication({
     host,
     apiKeys: (process.env.API_KEYS ?? "").split(",").map((key) => key.trim()).filter(Boolean),
+    introspectUrl: process.env.INTROSPECT_URL?.trim(),
     timeZone: process.env.APP_TIME_ZONE,
   });
   app.listen(port, host, () => {

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
+import { introspectEmployeeId } from "./introspection.js";
 import { TIME_APP_URI } from "./time-app.js";
 
 export function employeeIdFromHeader(value: unknown): string | undefined {
@@ -11,10 +12,10 @@ function keyDigest(key: string): Buffer {
   return createHash("sha256").update(key).digest();
 }
 
-export function createAuthentication(apiKeys: readonly string[]): RequestHandler {
+export function createAuthentication(apiKeys: readonly string[], introspectUrl?: URL): RequestHandler {
   const keyDigests = apiKeys.filter((key) => key.trim() !== "").map(keyDigest);
 
-  return (request, response, next) => {
+  return async (request, response, next) => {
     const apiKey = request.headers["x-api-key"];
     if (apiKey !== undefined) {
       const employeeId = employeeIdFromHeader(request.headers["x-employee-id"]);
@@ -34,7 +35,13 @@ export function createAuthentication(apiKeys: readonly string[]): RequestHandler
       return;
     }
 
-    const body = request.body as { method?: unknown; params?: { uri?: unknown } } | undefined;
+    const body = request.body as {
+      method?: unknown;
+      params?: {
+        uri?: unknown;
+        arguments?: { __forwardHeaders?: Record<string, unknown> };
+      };
+    } | undefined;
     const method = body?.method;
     if (
       request.method === "GET" ||
@@ -48,6 +55,28 @@ export function createAuthentication(apiKeys: readonly string[]): RequestHandler
     ) {
       next();
       return;
+    }
+
+    if (introspectUrl !== undefined && method === "tools/call") {
+      const tokenHeader = request.headers.token;
+      const forwarded = body?.params?.arguments?.__forwardHeaders;
+      const authorization = forwarded?.Authorization ?? forwarded?.authorization;
+      const forwardedToken = typeof authorization === "string"
+        ? /^Bearer\s+(\S+)$/iu.exec(authorization.trim())?.[1]
+        : undefined;
+      const token = typeof tokenHeader === "string" && tokenHeader.trim()
+        ? tokenHeader.trim()
+        : forwardedToken;
+      if (token !== undefined) {
+        const employeeId = await introspectEmployeeId(introspectUrl, token);
+        if (employeeId !== undefined) {
+          request.auth = { clientId: "introspect", token, scopes: [], extra: { employeeId } };
+          next();
+          return;
+        }
+        response.status(401).json({ error: "invalid_token", error_description: "Invalid gateway token" });
+        return;
+      }
     }
 
     response.status(401).json({ error: "invalid_token", error_description: "Authentication required" });

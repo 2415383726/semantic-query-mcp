@@ -14,9 +14,12 @@ API_KEYS=local-example-key corepack pnpm start
 
 默认 MCP 地址为 `http://127.0.0.1:3000/mcp`。宿主可直接发现工具和读取静态 App 资源。使用 API Key 调用工具时传入 `X-API-Key` 和 `X-Employee-Id`。
 
+配置 `INTROSPECT_URL` 后，服务也接受网关通过 `token` 请求头或工具参数 `__forwardHeaders.Authorization` 透传的令牌。后者使用 `Bearer <token>` 格式。服务向内省地址 POST JSON `{"token":"<token>"}`，以响应中的 `user.username` 作为当次工号。请求带有 `X-API-Key` 时优先按 API Key 校验。
+
 | 环境变量 | 用途 |
 | --- | --- |
 | `API_KEYS` | 逗号分隔的 API Key |
+| `INTROSPECT_URL` | 可选的网关令牌内省服务地址 |
 | `HOST` | 监听地址，默认 `127.0.0.1` |
 | `PORT` | 监听端口，默认 `3000` |
 | `APP_TIME_ZONE` | 业务时区，默认 `Asia/Shanghai` |

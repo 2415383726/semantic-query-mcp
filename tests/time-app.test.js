@@ -1,24 +1,60 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { createHttpApplication } from "../dist/server/main.js";
 
 const apiKey = "test-time-app-key";
 let endpoint;
 let server;
+let introspectionServer;
+const introspectionRequests = [];
 
 before(async () => {
-  const app = await createHttpApplication({ apiKeys: [apiKey] });
+  introspectionServer = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    introspectionRequests.push({ method: request.method, url: request.url, body });
+    response.setHeader("Content-Type", "application/json");
+    switch (body.token) {
+      case "valid-user":
+        response.end(JSON.stringify({ user: { username: "00123" } }));
+        break;
+      case "active-user":
+        response.end(JSON.stringify({ active: true, user: { username: "00124" } }));
+        break;
+      case "inactive-user":
+        response.end(JSON.stringify({ active: false, user: { username: "00123" } }));
+        break;
+      case "missing-username":
+        response.end(JSON.stringify({ user: {} }));
+        break;
+      case "bad-username":
+        response.end(JSON.stringify({ user: { username: "two words" } }));
+        break;
+      case "redirect":
+        response.writeHead(307, { Location: "/untrusted" }).end();
+        break;
+      default:
+        response.writeHead(401).end("{}");
+    }
+  }).listen(0, "127.0.0.1");
+  await once(introspectionServer, "listening");
+  const introspectUrl = `http://127.0.0.1:${introspectionServer.address().port}/introspect`;
+  const app = await createHttpApplication({ apiKeys: [apiKey], introspectUrl });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   endpoint = `http://127.0.0.1:${server.address().port}/mcp`;
 });
 
 after(async () => {
-  await new Promise((resolve, reject) => server?.close((error) => {
-    if (error) reject(error);
-    else resolve();
-  }) ?? resolve());
+  await Promise.all([server, introspectionServer].map((listener) => (
+    new Promise((resolve, reject) => listener?.close((error) => {
+      if (error) reject(error);
+      else resolve();
+    }) ?? resolve())
+  )));
 });
 
 function post(method, params, headers = {}) {
@@ -99,4 +135,65 @@ test("时间工具拒绝缺少任一有效凭据的请求", async () => {
     assert.equal(response.status, 401);
     assert.equal((await response.json()).error, "invalid_token");
   }
+});
+
+const forwardedCall = {
+  ...timeCall,
+  arguments: { __forwardHeaders: { Authorization: "Bearer active-user" } },
+  _meta: {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": { name: "local-gateway", version: "1.0.0" },
+    "io.modelcontextprotocol/clientCapabilities": {},
+  },
+};
+const gatewayHeaders = {
+  "mcp-protocol-version": "2026-07-28",
+  "mcp-method": "tools/call",
+  "mcp-name": timeCall.name,
+};
+
+test("时间工具分别接受显式令牌和网关透传令牌", async () => {
+  const start = introspectionRequests.length;
+  for (const [params, headers] of [
+    [timeCall, { token: "valid-user" }],
+    [forwardedCall, gatewayHeaders],
+  ]) {
+    const result = await resultOf(await post("tools/call", params, headers));
+    assert.match(result.structuredContent.time, /^\d{2}:\d{2}:\d{2}$/u);
+    assert.equal(result.structuredContent.timezone, "Asia/Shanghai");
+  }
+  assert.deepEqual(introspectionRequests.slice(start), [
+    { method: "POST", url: "/introspect", body: { token: "valid-user" } },
+    { method: "POST", url: "/introspect", body: { token: "active-user" } },
+  ]);
+});
+
+test("拒绝失效的网关令牌和缺少合法工号的内省响应", async () => {
+  for (const token of ["invalid-user", "inactive-user", "missing-username", "bad-username"]) {
+    const response = await post("tools/call", timeCall, { token });
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).error, "invalid_token");
+  }
+});
+
+test("显式错误 API Key 直接拒绝请求", async () => {
+  const start = introspectionRequests.length;
+  const response = await post("tools/call", forwardedCall, {
+    ...gatewayHeaders,
+    "x-api-key": "invalid",
+    "x-employee-id": "00123",
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error, "invalid_token");
+  assert.equal(introspectionRequests.length, start);
+});
+
+test("内省地址重定向时拒绝请求", async () => {
+  const start = introspectionRequests.length;
+  const response = await post("tools/call", timeCall, { token: "redirect" });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error, "invalid_token");
+  assert.deepEqual(introspectionRequests.slice(start), [
+    { method: "POST", url: "/introspect", body: { token: "redirect" } },
+  ]);
 });
