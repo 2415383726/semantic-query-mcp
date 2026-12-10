@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HR 查询结果</title>
+  <script type="module" src="./result.ts"></script>
+  <style>
+    :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; }
+    body { margin: 0; }
+    main { max-width: 960px; margin: auto; padding: clamp(12px, 3vw, 24px); }
+    header, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    h1 { font-size: 1.12rem; margin: 0; }
+    #status { margin-block: 12px 8px; }
+    h2 { font-size: 1rem; margin: 12px 0 0; }
+    #chart-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 6px 16px; list-style: none; padding: 0; }
+    #chart-legend li { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+    .slice-key { display: inline-grid; place-items: center; min-width: 1.5rem; border-radius: 50%; color: white; background: #172133; font-size: .85rem; }
+    .scroll { overflow-x: auto; margin-block: 12px; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+    caption { text-align: left; padding-block: 8px; }
+    th, td { text-align: left; padding: 9px 12px; border-block-end: 1px solid color-mix(in srgb, CanvasText 15%, Canvas); overflow-wrap: anywhere; }
+    th { white-space: nowrap; background: color-mix(in srgb, CanvasText 7%, Canvas); }
+    td.number { text-align: right; }
+    canvas { width: 100%; height: 248px; display: block; margin-block: 12px; }
+    button, select { font: inherit; min-height: 44px; padding: 5px 12px; }
+    nav { display: flex; gap: 8px; }
+    summary { cursor: pointer; padding: 7px 0; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>HR 查询结果</h1><label id="view-choice" hidden>显示 <select id="display"><option value="table">表格</option><option value="line">折线图</option><option value="pie">饼图</option><option value="bar">柱状图</option></select></label></header>
+  <p id="status" role="status">等待查询结果…</p><button id="retry" hidden>重试</button>
+  <section id="table-view" hidden>
+    <div class="scroll"><table id="results" aria-label="查询结果"><thead></thead><tbody></tbody></table></div>
+    <footer><span id="page-label" aria-live="polite"></span><nav aria-label="表格翻页"><button id="previous">上一页</button><button id="next">下一页</button></nav></footer>
+  </section>
+  <section id="chart-view" aria-labelledby="chart-heading" hidden>
+    <h2 id="chart-heading"></h2>
+    <canvas id="chart" aria-hidden="true"></canvas>
+    <ol id="chart-legend"></ol>
+    <details id="chart-details"><summary>查看图表数据</summary><div class="scroll"><table id="chart-values" aria-label="图表数据"><thead></thead><tbody></tbody></table></div></details>
+  </section>
+</main>
+</body>
+</html>
