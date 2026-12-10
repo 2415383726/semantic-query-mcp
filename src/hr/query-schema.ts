@@ -31,6 +31,16 @@ function filterSchema(depth: number): z.ZodType<Filter> {
 export const querySchema = z.strictObject({
   dataset: identifier,
   fields: z.array(identifier).min(1).max(100).optional(),
+  joins: z.array(z.strictObject({ relation: identifier })).max(3).optional(),
+  groupBy: z.array(z.strictObject({
+    field: identifier,
+    bucket: z.enum(["month", "year"]).optional(),
+  })).max(12).optional(),
+  aggregations: z.array(z.strictObject({
+    op: z.enum(["count", "countDistinct", "sum", "avg", "min", "max"]),
+    field: identifier.optional(),
+    as: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/u),
+  })).max(20).optional(),
   filter: filterSchema(4).optional(),
   orderBy: z.array(z.strictObject({
     field: identifier,
