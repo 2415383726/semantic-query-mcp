@@ -48,7 +48,7 @@ interface Cursor {
   queryRef: string;
   offset: number;
   pageSize: number;
-  departmentIds: string[];
+  scopeAndOrder: string;
 }
 
 export interface QueryResponse {
@@ -107,7 +107,8 @@ export class QueryService {
     if (!query) throw new QueryError("请提交有效的查询、查询引用或续页游标。");
 
     const plan = await this.prepare(employeeId, query);
-    if (cursor && (!plan.stable || JSON.stringify(plan.departmentIds) !== JSON.stringify(cursor.departmentIds))) {
+    const scopeAndOrder = JSON.stringify([plan.sql, plan.departmentIds]);
+    if (cursor && (!plan.stable || scopeAndOrder !== cursor.scopeAndOrder)) {
       throw new QueryError("部门权限或可用排序已变化，请从查询首页重新开始。");
     }
 
@@ -137,7 +138,7 @@ export class QueryService {
         queryRef,
         offset: offset + rows.length,
         pageSize,
-        departmentIds: plan.departmentIds,
+        scopeAndOrder,
       }),
     };
   }
