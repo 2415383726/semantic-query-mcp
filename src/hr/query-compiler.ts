@@ -3,6 +3,7 @@ import { qualifiedName, quoteIdentifier } from "./database.js";
 import type { SqlValue } from "./database.js";
 import type { Filter, QuerySpec } from "./query-schema.js";
 import type { HrAccess } from "./service.js";
+import type { PublishedRelation } from "./relations.js";
 
 export class QueryError extends Error {}
 
@@ -20,9 +21,10 @@ export interface QueryPlan {
   columns: QueryColumn[];
   query: QuerySpec;
   stable: boolean;
+  departmentIds: string[];
   hasDepartmentSources: boolean;
   authorizationSignature: string;
-  departmentIds: string[];
+  authorizationSources: { datasetId: string; scope: PublishedDataset["scope"]; fieldIds: string[] }[];
 }
 
 export function accessibleDataset(access: HrAccess, id: string): PublishedDataset {
@@ -89,41 +91,145 @@ export function departmentFilter(
   return `(${clauses.join(" OR ")})`;
 }
 
-export function compileQuery(query: QuerySpec, access: HrAccess): QueryPlan {
-  const dataset = accessibleDataset(access, query.dataset);
-  const fields = [...new Set(query.fields ?? dataset.fields.map(({ id }) => id))];
-  if (!fields.length) throw new QueryError("发布对象没有可查询字段。");
-  const columns = fields.map((id) => {
-    const field = accessibleField(dataset, id);
-    return { id, label: field.label, dataType: field.dataType };
-  });
-  const alias = "S";
-  const fieldSql = (id: string) => columnSql(alias, accessibleField(dataset, id).name);
-  const projection = fields.map((id) => `${fieldSql(id)} AS ${quoteIdentifier(id)}`).join(", ");
-  const binds: SqlValue[] = [];
-  const hasDepartmentSources = dataset.scope === "department";
-  const departmentIds = hasDepartmentSources ? [...new Set(access.departmentIds)].sort() : [];
-  const conditions = [departmentFilter(dataset, alias, departmentIds, binds)];
-  if (query.filter) conditions.push(compileFilter(query.filter, fieldSql, binds));
+interface Source {
+  dataset: PublishedDataset;
+  alias: string;
+  usedFields: Set<string>;
+  join?: { relation: PublishedRelation; from: Source };
+}
 
-  const sortFields = new Map((query.orderBy ?? []).map(({ field, direction }) => [field, direction ?? "asc"]));
-  const visibleFieldIds = new Set(dataset.fields.map(({ id }) => id));
-  const stable = dataset.sortFields.length > 0 && dataset.sortFields.every((id) => visibleFieldIds.has(id));
-  if (stable) {
-    for (const key of dataset.sortFields) {
-      if (!sortFields.has(key)) sortFields.set(key, "asc");
+function querySources(query: QuerySpec, access: HrAccess & { relations?: PublishedRelation[] }): Source[] {
+  const sources: Source[] = [{ dataset: accessibleDataset(access, query.dataset), alias: "S0", usedFields: new Set() }];
+  for (const selected of query.joins ?? []) {
+    const relation = access.relations?.find(({ id }) => id === selected.relation);
+    const from = relation && sources.find(({ dataset }) => dataset.id === relation.fromDataset);
+    if (!relation || !from || sources.some(({ dataset }) => dataset.id === relation.toDataset)) {
+      throw new QueryError("联查关系不可用。请按对象详情中可用的关系从主对象依次联查。");
     }
+    sources.push({
+      dataset: accessibleDataset(access, relation.toDataset),
+      alias: "S" + sources.length,
+      usedFields: new Set(),
+      join: { relation, from },
+    });
   }
-  let sql = `SELECT ${projection} FROM ${qualifiedName(dataset.schema, dataset.name)} ${quoteIdentifier(alias)}`;
-  const where = conditions.filter(Boolean);
-  if (where.length) sql += ` WHERE ${where.join(" AND ")}`;
-  if (sortFields.size) {
-    const sort = Array.from(sortFields, ([field, direction]) => `${fieldSql(field)} ${direction.toUpperCase()}`);
-    sql += ` ORDER BY ${sort.join(", ")}`;
+  return sources;
+}
+
+function sourceField(source: Source, id: string) {
+  const field = accessibleField(source.dataset, id);
+  source.usedFields.add(field.id);
+  return { field, sql: columnSql(source.alias, field.name) };
+}
+
+function scopedSource(source: Source, departmentIds: string[], binds: SqlValue[]): string {
+  const relation = qualifiedName(source.dataset.schema, source.dataset.name);
+  const condition = departmentFilter(source.dataset, "D", departmentIds, binds);
+  if (!condition) return relation + " " + quoteIdentifier(source.alias);
+  return "(SELECT * FROM " + relation + ' "D" WHERE ' + condition + ") " + quoteIdentifier(source.alias);
+}
+
+function sourceSql(sources: Source[], departmentIds: string[], binds: SqlValue[]): string {
+  return sources.map((source) => {
+    const table = scopedSource(source, departmentIds, binds);
+    if (!source.join) return table;
+    const { relation, from } = source.join;
+    const left = sourceField(from, relation.fromField);
+    const right = sourceField(source, relation.toField);
+    return (relation.kind === "left" ? "LEFT JOIN " : "INNER JOIN ") + table + " ON " + left.sql + " = " + right.sql;
+  }).join(" ");
+}
+
+interface Projection extends QueryColumn {
+  sql: string;
+}
+
+const aggregateLabels = { count: "计数", countDistinct: "去重计数", sum: "合计", avg: "平均", min: "最小", max: "最大" };
+const aggregateNames = { count: "COUNT", countDistinct: "COUNT", sum: "SUM", avg: "AVG", min: "MIN", max: "MAX" };
+
+export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: PublishedRelation[] }): QueryPlan {
+  const sources = querySources(query, access);
+  const primary = sources[0]!;
+  const resolveField = (id: string) => {
+    if (primary.dataset.fields.some((field) => field.id === id)) return sourceField(primary, id);
+    for (const source of sources) {
+      const prefix = source.dataset.id + ".";
+      if (id.startsWith(prefix)) return sourceField(source, id.slice(prefix.length));
+    }
+    return sourceField(primary, id);
+  };
+
+  const groups = (query.groupBy ?? []).map(({ field: id, bucket }): Projection => {
+    const field = resolveField(id);
+    if (bucket && !/^(DATE|DATETIME|TIMESTAMP)/iu.test(field.field.dataType)) {
+      throw new QueryError("按年或月分组需要日期字段。");
+    }
+    const expression = bucket ? "TRUNC(" + field.sql + ", '" + (bucket === "month" ? "MM" : "YYYY") + "')" : field.sql;
+    return { id, label: field.field.label, dataType: field.field.dataType, sql: expression };
+  });
+
+  const aggregates = (query.aggregations ?? []).map(({ as, op, field: id }): Projection => {
+    if (!id && op !== "count") throw new QueryError("所选聚合需要指定字段。");
+    const field = id === undefined ? undefined : resolveField(id);
+    if ((op === "sum" || op === "avg") && !/^(DEC|NUM|INT|BIGINT|SMALLINT|TINYINT|DOUBLE|FLOAT|REAL)/iu.test(field?.field.dataType ?? "")) {
+      throw new QueryError("求和和平均需要数值字段。");
+    }
+    const value = (op === "countDistinct" ? "DISTINCT " : "") + (field?.sql ?? "*");
+    const dataType = op === "min" || op === "max" ? field!.field.dataType : "NUMBER";
+    const metric = primary.dataset.metrics?.find((entry) => entry.id === as && entry.op === op && entry.field === id);
+    return { id: as, label: metric?.label ?? aggregateLabels[op], dataType, sql: aggregateNames[op] + "(" + value + ")" };
+  });
+
+  const aggregated = groups.length > 0 || aggregates.length > 0;
+  if (aggregated && query.fields) throw new QueryError("统计查询请在 groupBy 指定要返回的分组字段。");
+  const detailIds = aggregated ? [] : [...new Set(query.fields ?? primary.dataset.fields.map(({ id }) => id))];
+  const projection = aggregated ? [...groups, ...aggregates] : detailIds.map((id): Projection => {
+    const { field, sql } = resolveField(id);
+    return { id, label: field.label, dataType: field.dataType, sql };
+  });
+  if (!projection.length || new Set(projection.map(({ id }) => id.toUpperCase())).size !== projection.length) {
+    throw new QueryError("至少查询一列，且结果列标识不能重复。");
   }
+
+  const binds: SqlValue[] = [];
+  const hasDepartmentSources = sources.some(({ dataset }) => dataset.scope === "department");
+  const departmentIds = hasDepartmentSources ? [...new Set(access.departmentIds)].sort() : [];
+  const from = sourceSql(sources, departmentIds, binds);
+  const where = query.filter ? " WHERE " + compileFilter(query.filter, (id) => resolveField(id).sql, binds) : "";
+  const grouped = groups.length ? " GROUP BY " + groups.map(({ sql }) => sql).join(", ") : "";
+
+  const sortFields = new Map<string, string>();
+  const outputField = new Map(projection.map(({ id, sql }) => [id, sql]));
+  for (const { field, direction = "asc" } of query.orderBy ?? []) {
+    const expression = aggregated ? outputField.get(field) : resolveField(field).sql;
+    if (!expression) throw new QueryError("统计查询只能按分组字段或聚合结果排序。");
+    sortFields.set(expression, direction.toUpperCase());
+  }
+
+  const keySources = sources.filter((source) => !source.join || ["one-to-many", "many-to-many"].includes(source.join.relation.cardinality));
+  const stable = aggregated || keySources.every(({ dataset }) => dataset.sortFields.length > 0 &&
+    dataset.sortFields.every((key) => dataset.fields.some(({ id }) => id === key)));
+  const keys = aggregated ? groups.map(({ sql }) => sql)
+    : stable ? keySources.flatMap((source) => source.dataset.sortFields.map((id) => sourceField(source, id).sql)) : [];
+  for (const key of keys) if (!sortFields.has(key)) sortFields.set(key, "ASC");
+  const order = sortFields.size ? " ORDER BY " + [...sortFields].map(([field, direction]) => field + " " + direction).join(", ") : "";
+  const select = projection.map(({ id, sql }) => sql + " AS " + quoteIdentifier(id)).join(", ");
+
   return {
-    sql, binds, columns, stable, hasDepartmentSources, departmentIds,
-    query: { ...query, fields },
-    authorizationSignature: JSON.stringify([dataset.schema, dataset.name, dataset.scope]),
+    sql: "SELECT " + select + " FROM " + from + where + grouped + order,
+    binds,
+    columns: projection.map(({ id, label, dataType }) => ({ id, label, dataType })),
+    query: aggregated ? query : { ...query, fields: detailIds },
+    stable,
+    departmentIds,
+    hasDepartmentSources,
+    authorizationSignature: JSON.stringify(sources.map(({ dataset, join }) => [
+      dataset.schema, dataset.name, dataset.scope, [...(join ? [
+        join.relation.id, join.relation.fromDataset, join.relation.fromField, join.relation.toField, join.relation.kind,
+      ] : [])],
+    ])),
+    authorizationSources: sources.map(({ dataset, usedFields }) => ({
+      datasetId: dataset.id, scope: dataset.scope, fieldIds: [...usedFields].sort(),
+    })).sort((left, right) => left.datasetId.localeCompare(right.datasetId)),
   };
 }

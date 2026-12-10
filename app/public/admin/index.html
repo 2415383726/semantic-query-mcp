@@ -27,6 +27,7 @@
       <nav class="tabs" aria-label="管理功能">
         <button type="button" data-page="publications" aria-current="page">发布对象</button>
         <button type="button" data-page="roles">角色授权</button>
+        <button type="button" data-page="relationships">联查与指标</button>
       </nav>
 
       <section class="panel" id="publications">
@@ -61,6 +62,45 @@
           <label class="small-field">角色<select name="role" id="role-list" required></select></label>
           <div id="grant-objects"></div>
           <button id="save-grants" disabled>保存授权</button>
+        </form>
+      </section>
+      <section class="panel" id="relationships" hidden>
+        <form id="relation-form">
+          <h2>联查关系</h2>
+          <label>已登记的关系<select id="known-relations"></select></label>
+          <div class="fields">
+            <label>关系标识<input name="id" maxlength="128" required></label>
+            <label>关系名称<input name="label" maxlength="256" required></label>
+            <label>主侧对象<select name="fromDataset" required></select></label>
+            <label>主侧字段<select name="fromField" required></select></label>
+            <label>关联对象<select name="toDataset" required></select></label>
+            <label>关联字段<select name="toField" required></select></label>
+            <label>连接方式<select name="kind">
+              <option value="inner">内联查</option><option value="left">保留主侧记录</option>
+            </select></label>
+            <label>记录对应<select name="cardinality">
+              <option value="many-to-many">多对多</option><option value="one-to-many">一对多</option>
+              <option value="many-to-one">多对一</option><option value="one-to-one">一对一</option>
+            </select></label>
+          </div>
+          <div class="actions"><button>保存关系</button><button class="secondary" id="remove-relation" type="button" disabled>删除所选关系</button></div>
+        </form>
+        <form id="metric-form">
+          <h2>统计指标</h2>
+          <label>已登记的指标<select id="known-metrics"></select></label>
+          <div class="fields">
+            <label>指标标识<input name="id" maxlength="32" pattern="[A-Za-z_][A-Za-z0-9_]*" required></label>
+            <label>指标名称<input name="label" maxlength="256" required></label>
+            <label>发布对象<select name="datasetId" required></select></label>
+            <label>指标字段<select name="field" required></select></label>
+            <label>聚合方式<select name="op">
+              <option value="countDistinct">去重计数</option><option value="count">计数</option>
+              <option value="sum">求和</option><option value="avg">平均</option>
+              <option value="min">最小</option><option value="max">最大</option>
+            </select></label>
+          </div>
+          <label>业务口径<textarea name="description" rows="2" maxlength="2000"></textarea></label>
+          <div class="actions"><button>保存指标</button><button class="secondary" id="remove-metric" type="button" disabled>删除所选指标</button></div>
         </form>
       </section>
     </div>

@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import type { PublishedMetric, PublishedRelation } from "./relations.js";
 
 export interface PublishedField {
   id: string;
@@ -21,6 +22,7 @@ export interface PublishedDataset {
   grain: string;
   sortFields: string[];
   fields: PublishedField[];
+  metrics?: PublishedMetric[];
 }
 
 export interface RoleGrant {
@@ -40,6 +42,18 @@ export class Catalog {
       CREATE TABLE IF NOT EXISTS published_datasets (
         id TEXT PRIMARY KEY,
         publication TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS published_relations (
+        id TEXT PRIMARY KEY,
+        from_dataset TEXT NOT NULL REFERENCES published_datasets(id) ON DELETE CASCADE,
+        to_dataset TEXT NOT NULL REFERENCES published_datasets(id) ON DELETE CASCADE,
+        definition TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS published_metrics (
+        id TEXT NOT NULL,
+        dataset_id TEXT NOT NULL REFERENCES published_datasets(id) ON DELETE CASCADE,
+        definition TEXT NOT NULL,
+        PRIMARY KEY (dataset_id, id)
       );
       CREATE TABLE IF NOT EXISTS role_grants (
         role_id TEXT NOT NULL,
@@ -102,6 +116,39 @@ export class Catalog {
       this.database.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  relations(): PublishedRelation[] {
+    return this.database.prepare("SELECT definition FROM published_relations ORDER BY id")
+      .all().map(({ definition }) => JSON.parse(String(definition)) as PublishedRelation);
+  }
+
+  saveRelation(relation: PublishedRelation): void {
+    this.database.prepare(`
+      INSERT INTO published_relations (id, from_dataset, to_dataset, definition) VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET from_dataset = excluded.from_dataset, to_dataset = excluded.to_dataset,
+        definition = excluded.definition
+    `).run(relation.id, relation.fromDataset, relation.toDataset, JSON.stringify(relation));
+  }
+
+  removeRelation(id: string): void {
+    this.database.prepare("DELETE FROM published_relations WHERE id = ?").run(id);
+  }
+
+  metrics(): PublishedMetric[] {
+    return this.database.prepare("SELECT definition FROM published_metrics ORDER BY dataset_id, id")
+      .all().map(({ definition }) => JSON.parse(String(definition)) as PublishedMetric);
+  }
+
+  saveMetric(metric: PublishedMetric): void {
+    this.database.prepare(`
+      INSERT INTO published_metrics (id, dataset_id, definition) VALUES (?, ?, ?)
+      ON CONFLICT(dataset_id, id) DO UPDATE SET definition = excluded.definition
+    `).run(metric.id, metric.datasetId, JSON.stringify(metric));
+  }
+
+  removeMetric(datasetId: string, id: string): void {
+    this.database.prepare("DELETE FROM published_metrics WHERE dataset_id = ? AND id = ?").run(datasetId, id);
   }
 
   close(): void {
