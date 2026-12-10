@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HR 查询管理</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script type="module" src="/admin/admin.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="shell bar-content">
+      <h1>HR 查询管理</h1>
+      <button id="logout" class="secondary" type="button" hidden>退出登录</button>
+    </div>
+  </header>
+  <main class="shell">
+    <p id="status" aria-live="polite" hidden></p>
+    <form id="login" class="panel login">
+      <h2>管理员登录</h2>
+      <label>账号<input name="username" autocomplete="username" required></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <button>登录</button>
+    </form>
+
+    <div id="workspace" hidden>
+      <nav class="tabs" aria-label="管理功能">
+        <button type="button" data-page="publications" aria-current="page">发布对象</button>
+        <button type="button" data-page="roles">角色授权</button>
+      </nav>
+
+      <section class="panel" id="publications">
+        <form id="publication">
+          <div class="heading"><h2>发布对象</h2><span id="publication-state"></span></div>
+          <div class="fields">
+            <label>达梦表或视图<select name="object" id="objects" required></select></label>
+            <label>数据范围<select name="scope"><option value="department">按部门授权</option><option value="shared">共享码表</option></select></label>
+            <label>显示名称<input name="label" maxlength="256"></label>
+            <label>行粒度<input name="grain" maxlength="256" placeholder="例如一人一行"></label>
+          </div>
+          <label>对象说明<textarea name="description" rows="2" maxlength="2000"></textarea></label>
+          <div class="grid-scroll">
+            <table>
+              <caption>发布字段</caption>
+              <thead>
+                <tr><th scope="col">开放</th><th scope="col">字段</th><th scope="col">显示名称</th><th scope="col">说明</th><th scope="col">分页键</th><th scope="col">候选值</th></tr>
+              </thead>
+              <tbody id="columns"></tbody>
+            </table>
+          </div>
+          <div class="actions">
+            <button id="publish" disabled>发布</button>
+            <button id="unpublish" class="secondary" type="button" hidden>取消发布</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel" id="roles" hidden>
+        <form id="grants">
+          <h2>角色授权</h2>
+          <label class="small-field">角色<select name="role" id="role-list" required></select></label>
+          <div id="grant-objects"></div>
+          <button id="save-grants" disabled>保存授权</button>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
