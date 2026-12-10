@@ -20,6 +20,8 @@ export interface QueryPlan {
   columns: QueryColumn[];
   query: QuerySpec;
   stable: boolean;
+  hasDepartmentSources: boolean;
+  authorizationSignature: string;
   departmentIds: string[];
 }
 
@@ -99,7 +101,8 @@ export function compileQuery(query: QuerySpec, access: HrAccess): QueryPlan {
   const fieldSql = (id: string) => columnSql(alias, accessibleField(dataset, id).name);
   const projection = fields.map((id) => `${fieldSql(id)} AS ${quoteIdentifier(id)}`).join(", ");
   const binds: SqlValue[] = [];
-  const departmentIds = dataset.scope === "department" ? [...new Set(access.departmentIds)].sort() : [];
+  const hasDepartmentSources = dataset.scope === "department";
+  const departmentIds = hasDepartmentSources ? [...new Set(access.departmentIds)].sort() : [];
   const conditions = [departmentFilter(dataset, alias, departmentIds, binds)];
   if (query.filter) conditions.push(compileFilter(query.filter, fieldSql, binds));
 
@@ -118,5 +121,9 @@ export function compileQuery(query: QuerySpec, access: HrAccess): QueryPlan {
     const sort = Array.from(sortFields, ([field, direction]) => `${fieldSql(field)} ${direction.toUpperCase()}`);
     sql += ` ORDER BY ${sort.join(", ")}`;
   }
-  return { sql, binds, columns, query: { ...query, fields }, stable, departmentIds };
+  return {
+    sql, binds, columns, stable, hasDepartmentSources, departmentIds,
+    query: { ...query, fields },
+    authorizationSignature: JSON.stringify([dataset.schema, dataset.name, dataset.scope]),
+  };
 }
