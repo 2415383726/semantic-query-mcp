@@ -2,6 +2,10 @@
 
 HR 管理查询服务的 MCP App 壳子。目前提供时间工具 `demo_show_current_time`，工具结果附有时区和可在 MCP App 宿主中加载的卡片。
 
+## 项目设计
+
+后续业务的交付范围、验收条件和历次设计决策从 [HR 管理查询规格](.scratch/hr-query/spec.md) 查阅。时间工具的已验收范围见 [时间 Demo 规格](.scratch/mcp-time-demo/spec.md)，业务词汇见 [领域术语](CONTEXT.md)。
+
 ## 本地运行
 
 使用 Node.js 24 或更新版本和 Corepack。

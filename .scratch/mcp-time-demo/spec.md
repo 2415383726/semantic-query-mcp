@@ -44,4 +44,4 @@ HR 管理查询服务需要先具备可独立接入 MCP 网关的 App 壳子。�
 
 ## 补充说明
 
-后续业务能力和授权模型已记录在 [HR 管理查询设计草案](../hr-query/spec.md) 与 [达梦权限约定](../../docs/adr/0001-database-managed-permissions.md)。接入问数工具后，API Key 所声明的工号使用与网关内省工号相同的业务授权规则。
+后续业务能力和授权模型已记录在 [HR 管理查询规格](../hr-query/spec.md) 与 [达梦权限约定](../../docs/adr/0001-database-managed-permissions.md)。接入问数工具后，API Key 所声明的工号使用与网关内省工号相同的业务授权规则。
