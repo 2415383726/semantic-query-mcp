@@ -29,3 +29,26 @@ API_KEYS=local-example-key corepack pnpm start
 | `APP_TIME_ZONE` | 业务时区，默认 `Asia/Shanghai` |
 
 用 `corepack pnpm test` 构建并通过本地 HTTP 验证 MCP 接口。
+
+## 启用 HR 发布目录
+
+配置以下环境变量后，服务增加 `/admin/` 管理网页和 HR 对象发现工具。未配置达梦时，可以单独运行时间 App。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `DM_HOST`、`DM_PORT` | 达梦服务器地址与端口，默认端口 5236 |
+| `DM_USER`、`DM_PASSWORD` | 专用只读数据库账号与密码 |
+| `DM_BUSINESS_SCHEMA` | 表和视图所在的业务 Schema |
+| `DM_PERMISSION_SCHEMA` | 权限表及角色视图所在的 Schema，缺省与业务 Schema 相同 |
+| `HR_ADMIN_USER`、`HR_ADMIN_PASSWORD` | 管理网页的单管理员凭据 |
+| `HR_STATE_DIR` | SQLite 状态目录，Docker 镜像默认 `/app/data` |
+
+构建和运行镜像时，在私有环境文件中设置凭据与连接参数。将状态目录挂载到 Docker 卷，重建容器后仍保留发布及角色授权配置。
+
+```sh
+docker build -t hr-mcp-admin .
+docker run --rm -p 127.0.0.1:3000:3000 --env-file ./hr-mcp-admin.env \
+  -v hr-mcp-admin-data:/app/data hr-mcp-admin
+```
+
+旧版达梦实例若在 Node 24 报 `[6071] 消息加密失败` 且 OpenSSL 报算法不受支持，可在该服务的环境文件中按需设置 `NODE_OPTIONS=--openssl-legacy-provider`。本项目的测试实例需要此设置。
