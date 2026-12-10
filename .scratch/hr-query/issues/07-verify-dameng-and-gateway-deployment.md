@@ -1,6 +1,6 @@
 # 07 · 联调真实达梦与网关交付链路
 
-Status: ready-for-agent
+Status: ready-for-human
 Blocked by: 04, 05, 06
 
 [HR 管理查询规格](../spec.md)
@@ -19,3 +19,7 @@ Blocked by: 04, 05, 06
 - [ ] 记录使用的环境、验证结果及未完成项。该票的联调结果与本地验收分别记录。
 
 ## Comments
+
+2026-12-10 本地达梦 8 联调通过（`scripts/test-dm8-local.sh`，镜像 `dm8:dm8_20250206_rev257733_x86_rh6_64`）：真实达梦连接、UTF-8 中文、`HR_FIX`/`AUTH_FIX` Schema、表与字段注释、排序及 LIMIT/OFFSET 分页；授权查询、联查统计、共享码表、候选值、图表取数、Excel 下载与撤权后失效。大导出：200,000 行 7,356 ms，maxRSS 609,496 KB，导出期间完成 9 次普通查询；200,001 行任务失败且无残留文件。
+
+仍需在授权目标环境完成：真实查询计划与代表性列宽的耗时/内存基线；真实 MCP 网关的工具发现、工号透传、宿主打开 App 与 Agent 带凭证下载；Docker 持久化卷与专用只读账号验收。
