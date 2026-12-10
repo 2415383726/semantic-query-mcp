@@ -18,7 +18,7 @@
 | `DEPLOY.md` | 本说明 |
 | `hr-mcp-admin-0.1.0-image.tar.gz` | Docker 镜像归档 |
 
-分卷文件名为 `hr-mcp-admin-0.1.0-bundle.tar.001`、`.002`……，单卷不超过 79,000,000 字节。各卷和完整包的 SHA256 见包外的 `SHA256SUMS`。
+分卷文件名为 `hr-mcp-admin-0.1.0-bundle.tar.001` 至 `.004`，单卷不超过 39,000,000 字节。各卷和完整包的 SHA256 见包外的 `SHA256SUMS.parts` 与 `SHA256SUMS.bundle`。
 
 ## 2. 恢复分卷并导入镜像
 
@@ -45,7 +45,7 @@ docker images hr-mcp-admin
 ### Windows
 
 ```bat
-copy /b hr-mcp-admin-0.1.0-bundle.tar.001+hr-mcp-admin-0.1.0-bundle.tar.002 hr-mcp-admin-0.1.0-bundle.tar
+copy /b hr-mcp-admin-0.1.0-bundle.tar.001+hr-mcp-admin-0.1.0-bundle.tar.002+hr-mcp-admin-0.1.0-bundle.tar.003+hr-mcp-admin-0.1.0-bundle.tar.004 hr-mcp-admin-0.1.0-bundle.tar
 tar -xf hr-mcp-admin-0.1.0-bundle.tar
 docker load -i hr-mcp-admin-0.1.0-image.tar.gz
 ```
