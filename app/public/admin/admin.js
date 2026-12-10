@@ -1,3 +1,5 @@
+import { setupRelationships } from "./relationships.js";
+
 const byId = (id) => document.getElementById(id);
 const login = byId("login");
 const workspace = byId("workspace");
@@ -168,6 +170,7 @@ async function displayGrants() {
 
 async function reloadDatasets() {
   ({ datasets } = await call("/datasets"));
+  relationships.syncDatasets();
 }
 
 async function loadWorkspace() {
@@ -183,7 +186,7 @@ function handle(target, eventName, action) {
   target.addEventListener(eventName, (event) => {
     event.preventDefault();
     notify("");
-    void action().catch((error) => notify(error.message, true));
+    void Promise.resolve().then(action).catch((error) => notify(error.message, true));
   });
 }
 
@@ -237,8 +240,11 @@ handle(byId("grants"), "submit", async () => {
   await call("/roles/" + encodeURIComponent(roleId) + "/grants", "PUT", { grants });
   notify("角色授权已保存。");
 });
+const relationships = setupRelationships({ call, handle, notify, setOptions, datasets: () => datasets });
+
 for (const button of document.querySelectorAll("button[data-page]")) {
   button.addEventListener("click", () => {
+    if (button.dataset.page === "relationships") void relationships.load().catch((error) => notify(error.message, true));
     for (const option of document.querySelectorAll("button[data-page]")) {
       const selected = option === button;
       if (selected) option.setAttribute("aria-current", "page");

@@ -28,13 +28,13 @@ export function registerDiscoveryTools(server: McpServer, hr: HrService, employe
 
   server.registerTool("hr_describe_dataset", {
     title: "查看 HR 对象详情",
-    description: "返回指定发布对象的授权字段、类型、说明及行粒度。",
+    description: "返回指定发布对象的授权字段、类型、说明、行粒度、联查关系和统计指标。",
     inputSchema: z.object({ datasetId: z.string().min(1).max(256) }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ datasetId }) => {
     if (!employeeId) return failure("需要已认证的工号。");
     try {
-      const { datasets } = await hr.access(employeeId);
+      const { datasets, relations } = await hr.access(employeeId);
       const dataset = datasets.find(({ id }) => id === datasetId);
       if (!dataset) return failure("该发布对象不可访问。");
       const output = {
@@ -42,6 +42,8 @@ export function registerDiscoveryTools(server: McpServer, hr: HrService, employe
         label: dataset.label,
         description: dataset.description,
         grain: dataset.grain,
+        relations: relations?.filter(({ fromDataset }) => fromDataset === dataset.id) ?? [],
+        metrics: dataset.metrics ?? [],
         fields: dataset.fields.map(({ id, label, description, dataType, filterValues }) => ({
           id, label, description, dataType, filterValues,
         })),

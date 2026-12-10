@@ -23,6 +23,7 @@ export interface QueryPlan {
   stable: boolean;
   departmentIds: string[];
   hasDepartmentSources: boolean;
+  authorizationSignature: string;
   authorizationSources: { datasetId: string; scope: PublishedDataset["scope"]; fieldIds: string[] }[];
 }
 
@@ -175,8 +176,7 @@ export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: 
     }
     const value = (op === "countDistinct" ? "DISTINCT " : "") + (field?.sql ?? "*");
     const dataType = op === "min" || op === "max" ? field!.field.dataType : "NUMBER";
-    const metric = access.datasets.find(({ id: datasetId }) => datasetId === primary.dataset.id)
-      ?.metrics?.find((entry) => entry.id === as && entry.op === op && entry.field === id);
+    const metric = primary.dataset.metrics?.find((entry) => entry.id === as && entry.op === op && entry.field === id);
     return { id: as, label: metric?.label ?? aggregateLabels[op], dataType, sql: aggregateNames[op] + "(" + value + ")" };
   });
 
@@ -223,6 +223,11 @@ export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: 
     stable,
     departmentIds,
     hasDepartmentSources,
+    authorizationSignature: JSON.stringify(sources.map(({ dataset, join }) => [
+      dataset.schema, dataset.name, dataset.scope, [...(join ? [
+        join.relation.id, join.relation.fromDataset, join.relation.fromField, join.relation.toField, join.relation.kind,
+      ] : [])],
+    ])),
     authorizationSources: sources.map(({ dataset, usedFields }) => ({
       datasetId: dataset.id, scope: dataset.scope, fieldIds: [...usedFields].sort(),
     })).sort((left, right) => left.datasetId.localeCompare(right.datasetId)),

@@ -1,9 +1,11 @@
+import type { PublishedMetric, PublishedRelation } from "./relations.js";
 import { Catalog, type PublishedDataset, type RoleGrant } from "./catalog.js";
 import { qualifiedName, type Database } from "./database.js";
 
 export interface HrAccess {
   departmentIds: string[];
   datasets: PublishedDataset[];
+  relations?: PublishedRelation[];
 }
 
 export interface DatabaseObject {
@@ -150,6 +152,23 @@ export class HrService {
     this.catalog.replaceGrants(roleId, grants);
   }
 
+  publishRelation(relation: PublishedRelation): void {
+    const from = this.catalog.findDataset(relation.fromDataset);
+    const to = this.catalog.findDataset(relation.toDataset);
+    if (relation.fromDataset === relation.toDataset || !from?.fields.some(({ id }) => id === relation.fromField) ||
+        !to?.fields.some(({ id }) => id === relation.toField)) {
+      throw new HrInputError("联查需要两个不同的发布对象和已发布的匹配字段。");
+    }
+    this.catalog.saveRelation(relation);
+  }
+
+  publishMetric(metric: PublishedMetric): void {
+    if (!this.catalog.findDataset(metric.datasetId)?.fields.some(({ id }) => id === metric.field)) {
+      throw new HrInputError("统计指标需要已发布的对象和字段。");
+    }
+    this.catalog.saveMetric(metric);
+  }
+
   async access(employeeId: string): Promise<HrAccess> {
     const [roles, departments] = await Promise.all([
       this.database.query(
@@ -183,9 +202,18 @@ export class HrService {
       const fields = dataset.fields.filter((field) => permit.has(field.id));
       if (fields.length > 0) datasets.push({ ...dataset, fields });
     }
+    const allowedFields = new Map(datasets.map(({ id, fields }) => [id, new Set(fields.map((field) => field.id))]));
+    const relations = this.catalog.relations().filter((relation) =>
+      allowedFields.get(relation.fromDataset)?.has(relation.fromField) &&
+      allowedFields.get(relation.toDataset)?.has(relation.toField));
+    const metrics = this.catalog.metrics().filter((metric) => allowedFields.get(metric.datasetId)?.has(metric.field));
     return {
       departmentIds: departments.map((row) => String(row.DEPT_ID)),
-      datasets,
+      datasets: datasets.map((dataset) => ({
+        ...dataset,
+        metrics: metrics.filter(({ datasetId }) => datasetId === dataset.id),
+      })),
+      relations,
     };
   }
 

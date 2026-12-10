@@ -29,6 +29,17 @@ const publishSchema = z.object({
 const grantSchema = z.object({
   grants: z.array(z.object({ datasetId: key, fieldIds: z.array(key).min(1) })),
 });
+const relationSchema = z.strictObject({
+  id: key, label: key,
+  fromDataset: key, fromField: key, toDataset: key, toField: key,
+  kind: z.enum(["inner", "left"]),
+  cardinality: z.enum(["one-to-one", "many-to-one", "one-to-many", "many-to-many"]),
+});
+const metricSchema = z.strictObject({
+  id: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/u),
+  datasetId: key, field: key, label: key, description: z.string().max(2000),
+  op: z.enum(["count", "countDistinct", "sum", "avg", "min", "max"]),
+});
 const loginSchema = z.object({ username: key, password: z.string().min(1).max(4096) });
 const cookieName = "hr_admin_session";
 const maxAge = 8 * 60 * 60 * 1000;
@@ -117,6 +128,26 @@ export function createAdminRouter(hr: HrService, credentials: AdminCredentials):
   router.put("/api/roles/:id/grants", async (request, response) => {
     const input = grantSchema.parse(request.body);
     await hr.grant(request.params.id, input.grants);
+    response.sendStatus(204);
+  });
+
+  router.get("/api/relationships", (_request, response) => {
+    response.json({ relations: hr.catalog.relations(), metrics: hr.catalog.metrics() });
+  });
+  router.put("/api/relationships", (request, response) => {
+    hr.publishRelation(relationSchema.parse(request.body));
+    response.sendStatus(204);
+  });
+  router.delete("/api/relationships/:id", (request, response) => {
+    hr.catalog.removeRelation(request.params.id);
+    response.sendStatus(204);
+  });
+  router.put("/api/metrics", (request, response) => {
+    hr.publishMetric(metricSchema.parse(request.body));
+    response.sendStatus(204);
+  });
+  router.delete("/api/metrics/:dataset/:id", (request, response) => {
+    hr.catalog.removeMetric(request.params.dataset, request.params.id);
     response.sendStatus(204);
   });
 
