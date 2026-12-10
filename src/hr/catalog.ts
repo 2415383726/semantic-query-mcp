@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { PublishedMetric, PublishedRelation } from "./relations.js";
 
+export const DEPARTMENT_COLUMN = "DEPT_ID";
+
 export interface PublishedField {
   id: string;
   name: string;
@@ -75,8 +77,7 @@ export class Catalog {
   }
 
   saveDataset(dataset: PublishedDataset): void {
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
+    this.transaction(() => {
       this.database.prepare(`
         INSERT INTO published_datasets (id, publication) VALUES (?, ?)
         ON CONFLICT(id) DO UPDATE SET publication = excluded.publication
@@ -89,11 +90,7 @@ export class Catalog {
         const allowed = (JSON.parse(String(row.field_ids)) as string[]).filter((id) => fieldIds.has(id));
         update.run(JSON.stringify(allowed), String(row.role_id), dataset.id);
       }
-      this.database.exec("COMMIT");
-    } catch (error) {
-      this.database.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   removeDataset(id: string): void {
@@ -107,15 +104,10 @@ export class Catalog {
 
   replaceGrants(roleId: string, grants: readonly RoleGrant[]): void {
     const add = this.database.prepare("INSERT INTO role_grants (role_id, dataset_id, field_ids) VALUES (?, ?, ?)");
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
+    this.transaction(() => {
       this.database.prepare("DELETE FROM role_grants WHERE role_id = ?").run(roleId);
       for (const grant of grants) add.run(roleId, grant.datasetId, JSON.stringify(grant.fieldIds));
-      this.database.exec("COMMIT");
-    } catch (error) {
-      this.database.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   relations(): PublishedRelation[] {
@@ -153,5 +145,16 @@ export class Catalog {
 
   close(): void {
     this.database.close();
+  }
+
+  private transaction(work: () => void): void {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      work();
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 }

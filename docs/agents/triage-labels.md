@@ -8,4 +8,5 @@
 | `needs-info` | 待补充信息 |
 | `ready-for-agent` | 可交给 Agent 实施 |
 | `ready-for-human` | 需要人工实施 |
+| `resolved` | 已实施完成，事项终结 |
 | `wontfix` | 不处理 |

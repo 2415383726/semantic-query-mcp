@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 import { QueryError } from "./query-compiler.js";
 import type { QueryService } from "./query-service.js";
 import type { QuerySpec } from "./query-schema.js";
+import { toolFailure } from "./tool-response.js";
 
 export const QUERY_APP_URI = "ui://hr-mcp-admin/query/results/app.html";
 const MIME_TYPE = "text/html;profile=mcp-app";
@@ -28,8 +29,7 @@ function chartLabel(value: unknown, bucket?: string): string {
 }
 
 function failure(error: unknown) {
-  const text = error instanceof QueryError ? error.message : "暂时无法读取结果，请回到对话重新查询。";
-  return { isError: true, content: [{ type: "text" as const, text }] };
+  return toolFailure(error instanceof QueryError ? error.message : "暂时无法读取结果，请回到对话重新查询。");
 }
 
 async function chartData(service: QueryService, employeeId: string, queryRef: string, mode: Exclude<Display, "table">) {

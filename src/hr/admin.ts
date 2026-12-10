@@ -116,7 +116,7 @@ export function createAdminRouter(hr: HrService, credentials: AdminCredentials):
     response.json({ dataset: await hr.publish(model) });
   });
   router.delete("/api/datasets/:id", (request, response) => {
-    hr.catalog.removeDataset(request.params.id);
+    hr.removeDataset(request.params.id);
     response.sendStatus(204);
   });
   router.get("/api/roles", async (_request, response) => {
@@ -139,7 +139,7 @@ export function createAdminRouter(hr: HrService, credentials: AdminCredentials):
     response.sendStatus(204);
   });
   router.delete("/api/relationships/:id", (request, response) => {
-    hr.catalog.removeRelation(request.params.id);
+    hr.removeRelation(request.params.id);
     response.sendStatus(204);
   });
   router.put("/api/metrics", (request, response) => {
@@ -147,7 +147,7 @@ export function createAdminRouter(hr: HrService, credentials: AdminCredentials):
     response.sendStatus(204);
   });
   router.delete("/api/metrics/:dataset/:id", (request, response) => {
-    hr.catalog.removeMetric(request.params.dataset, request.params.id);
+    hr.removeMetric(request.params.dataset, request.params.id);
     response.sendStatus(204);
   });
 

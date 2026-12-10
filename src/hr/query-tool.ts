@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { QueryError } from "./query-compiler.js";
 import { queryInputSchema } from "./query-schema.js";
 import type { QueryService } from "./query-service.js";
+import { toolFailure } from "./tool-response.js";
 
 export function registerQueryTool(server: McpServer, service: QueryService, employeeId?: string) {
   server.registerTool(
@@ -14,7 +15,7 @@ export function registerQueryTool(server: McpServer, service: QueryService, empl
     },
     async (input) => {
       if (employeeId === undefined) {
-        return { isError: true, content: [{ type: "text", text: "需要已认证的工号。" }] };
+        return toolFailure("需要已认证的工号。");
       }
       try {
         const result = await service.execute(employeeId, input);
@@ -22,7 +23,7 @@ export function registerQueryTool(server: McpServer, service: QueryService, empl
         return { content: [{ type: "text", text: message }], structuredContent: { ...result } };
       } catch (error) {
         const message = error instanceof QueryError ? error.message : "HR 查询失败，请稍后重试。";
-        return { isError: true, content: [{ type: "text", text: message }] };
+        return toolFailure(message);
       }
     },
   );

@@ -4,13 +4,10 @@ import { z } from "zod/v4";
 import { authenticatedEmployeeId } from "../auth.js";
 import { ExportAccessError } from "./export-service.js";
 import type { ExportService, ExportStatus } from "./export-service.js";
+import { toolFailure } from "./tool-response.js";
 
 type ExportTools = Pick<ExportService<never>, "enqueue" | "status" | "downloadPath">;
 const exportIdSchema = z.uuid();
-
-function toolError(message: string) {
-  return { isError: true, content: [{ type: "text" as const, text: message }] };
-}
 
 function toolStatus(status: ExportStatus, text: string) {
   return { content: [{ type: "text" as const, text }], structuredContent: status };
@@ -25,11 +22,11 @@ export function registerExportTools(server: McpServer, exports: ExportTools, emp
       inputSchema: z.object({ queryRef: z.uuid() }),
     },
     async ({ queryRef }) => {
-      if (!employeeId) return toolError("需要已认证的工号。");
+      if (!employeeId) return toolFailure("需要已认证的工号。");
       try {
         return toolStatus(exports.enqueue(employeeId, queryRef), "Excel 导出任务已排队。");
       } catch {
-        return toolError("查询引用不存在、已过期或不属于当前工号，请重新查询。");
+        return toolFailure("查询引用不存在、已过期或不属于当前工号，请重新查询。");
       }
     },
   );
@@ -43,7 +40,7 @@ export function registerExportTools(server: McpServer, exports: ExportTools, emp
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ exportId }) => {
-      if (!employeeId) return toolError("需要已认证的工号。");
+      if (!employeeId) return toolFailure("需要已认证的工号。");
       try {
         const status = await exports.status(employeeId, exportId);
         const text = {
@@ -54,7 +51,7 @@ export function registerExportTools(server: McpServer, exports: ExportTools, emp
         }[status.status];
         return toolStatus(status, status.status === "failed" ? status.message : text);
       } catch (error) {
-        return toolError(error instanceof ExportAccessError ? error.message : "无法读取导出状态，请稍后重试。");
+        return toolFailure(error instanceof ExportAccessError ? error.message : "无法读取导出状态，请稍后重试。");
       }
     },
   );

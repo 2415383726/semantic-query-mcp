@@ -10,13 +10,13 @@ export interface ChartData {
   valueLabel: string;
 }
 
-const integerFormat = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 17 });
+const numberFormat = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 17 });
 const axisFormat = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 3 });
 const percentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
 const colors = ["#2373c2", "#ad6020", "#3a856b", "#8b5db1", "#b84961", "#477a90", "#7a6c24", "#467441"];
 
 export function formatValue(value: number): string {
-  return integerFormat.format(value);
+  return numberFormat.format(value);
 }
 
 export function pieShares(points: readonly ChartPoint[]): number[] {

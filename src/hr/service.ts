@@ -1,5 +1,5 @@
 import type { PublishedMetric, PublishedRelation } from "./relations.js";
-import { Catalog, type PublishedDataset, type RoleGrant } from "./catalog.js";
+import { Catalog, DEPARTMENT_COLUMN, type PublishedDataset, type RoleGrant } from "./catalog.js";
 import { qualifiedName, type Database } from "./database.js";
 
 export interface HrAccess {
@@ -92,7 +92,7 @@ export class HrService {
     const object = (await this.listObjects()).find((candidate) => candidate.name === input.name);
     if (!object) throw new HrInputError("数据库对象不存在。");
     const columns = new Map((await this.listColumns(input.name)).map((column) => [column.name, column]));
-    if (input.scope === "department" && !columns.has("DEPT_ID")) {
+    if (input.scope === "department" && !columns.has(DEPARTMENT_COLUMN)) {
       throw new HrInputError("按部门授权的对象需要 DEPT_ID 字段。");
     }
     const fields = input.fields.map((field) => {
@@ -167,6 +167,18 @@ export class HrService {
       throw new HrInputError("统计指标需要已发布的对象和字段。");
     }
     this.catalog.saveMetric(metric);
+  }
+
+  removeDataset(id: string): void {
+    this.catalog.removeDataset(id);
+  }
+
+  removeRelation(id: string): void {
+    this.catalog.removeRelation(id);
+  }
+
+  removeMetric(datasetId: string, id: string): void {
+    this.catalog.removeMetric(datasetId, id);
   }
 
   async access(employeeId: string): Promise<HrAccess> {
