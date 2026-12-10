@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SqlValue } from "./database.js";
+import { mapPlanRows } from "./query-compiler.js";
 import { ExportContentError, MAX_EXCEL_ROWS, writeExportWorkbook } from "./xlsx-export.js";
 import type { ExportColumn } from "./xlsx-export.js";
 
@@ -17,6 +18,7 @@ interface ExportPlan {
   sql: string;
   binds: readonly SqlValue[];
   columns: readonly ExportColumn[];
+  columnAliases?: Record<string, string>;
   query: unknown;
   departmentIds: readonly string[];
   hasDepartmentSources: boolean;
@@ -265,7 +267,7 @@ export class ExportService<Query> {
         throw new ExportContentError("原查询或权限已变化，请重新查询后发起导出。");
       }
       const rows = this.#options.database.stream(`${plan.sql} LIMIT ${MAX_EXCEL_ROWS + 1}`, plan.binds);
-      const count = await writeExportWorkbook(partPath, plan.columns, rows);
+      const count = await writeExportWorkbook(partPath, plan.columns, mapPlanRows(rows, plan));
       renameSync(partPath, finalPath);
       const result = this.#state.prepare(`
         UPDATE hr_export

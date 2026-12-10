@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { compileQuery, QueryError } from "./query-compiler.js";
-import type { QueryColumn, QueryPlan } from "./query-compiler.js";
+import type { PreparedQuery, QueryColumn, QueryPlan } from "./query-compiler.js";
 import type { DbRow } from "./database.js";
 import { queryInputSchema, querySchema } from "./query-schema.js";
 import type { QueryInput, QuerySpec } from "./query-schema.js";
@@ -70,11 +70,13 @@ function toJsonCell(value: unknown): JsonCell {
   throw new QueryError("查询结果包含预览不支持的数据类型，请减少预览字段。");
 }
 
-function previewPage(columns: QueryColumn[], rawRows: DbRow[], pageSize: number) {
+function previewPage(plan: Pick<QueryPlan, "columns" | "columnAliases">, rawRows: DbRow[], pageSize: number) {
   const rows: ResultRow[] = [];
-  let bytes = Buffer.byteLength(JSON.stringify({ columns, rows }), "utf8");
+  let bytes = Buffer.byteLength(JSON.stringify({ columns: plan.columns, rows }), "utf8");
   for (const rawRow of rawRows.slice(0, pageSize)) {
-    const row = Object.fromEntries(columns.map(({ id }) => [id, toJsonCell(rawRow[id])]));
+    const row = Object.fromEntries(plan.columns.map(({ id }) => [
+      id, toJsonCell(rawRow[plan.columnAliases[id] ?? id]),
+    ]));
     bytes += Buffer.byteLength(JSON.stringify(row), "utf8") + (rows.length > 0 ? 1 : 0);
     if (bytes > MAX_DATA_BYTES) break;
     rows.push(row);
@@ -83,19 +85,20 @@ function previewPage(columns: QueryColumn[], rawRows: DbRow[], pageSize: number)
 }
 
 export class QueryService {
-  readonly #references = new References<QuerySpec>();
+  readonly #references = new References<PreparedQuery>();
   readonly #cursors = new References<Cursor>();
 
   constructor(readonly hr: HrService) {}
 
-  resolve(employeeId: string, queryRef: string): QuerySpec {
+  resolve(employeeId: string, queryRef: string): PreparedQuery {
     return structuredClone(this.#references.require(employeeId, queryRef));
   }
 
-  async prepare(employeeId: string, query: QuerySpec): Promise<QueryPlan> {
-    const parsed = querySchema.safeParse(query);
+  async prepare(employeeId: string, input: QuerySpec | PreparedQuery): Promise<QueryPlan> {
+    const prepared = "query" in input ? input : { query: input, pinnedFields: {} };
+    const parsed = querySchema.safeParse(prepared.query);
     if (!parsed.success) throw new QueryError("查询条件格式不正确，请检查要查询的对象、字段与筛选条件。");
-    return compileQuery(parsed.data, await this.hr.access(employeeId));
+    return compileQuery(parsed.data, await this.hr.access(employeeId), prepared.pinnedFields);
   }
 
   async execute(employeeId: string, input: QueryInput): Promise<QueryResponse> {
@@ -103,10 +106,12 @@ export class QueryService {
     if (!parsed.success) throw new QueryError(parsed.error.issues[0]?.message ?? "查询参数格式不正确。");
     const cursor = input.cursor ? this.#cursors.require(employeeId, input.cursor) : undefined;
     const reference = input.queryRef ?? cursor?.queryRef;
-    const query = input.query ?? (reference && this.resolve(employeeId, reference));
-    if (!query) throw new QueryError("请提交有效的查询、查询引用或续页游标。");
+    const prepared = input.query
+      ? { query: input.query, pinnedFields: {} }
+      : reference ? this.resolve(employeeId, reference) : undefined;
+    if (!prepared) throw new QueryError("请提交有效的查询、查询引用或续页游标。");
 
-    const plan = await this.prepare(employeeId, query);
+    const plan = await this.prepare(employeeId, prepared);
     const scopeAndOrder = JSON.stringify([plan.sql, plan.departmentIds]);
     if (cursor && (!plan.stable || scopeAndOrder !== cursor.scopeAndOrder)) {
       throw new QueryError("部门权限或可用排序已变化，请从查询首页重新开始。");
@@ -122,7 +127,7 @@ export class QueryService {
       `${plan.sql} LIMIT ${pageSize + 1} OFFSET ${offset}`,
       plan.binds,
     );
-    const { rows, truncated } = previewPage(plan.columns, rawRows, pageSize);
+    const { rows, truncated } = previewPage(plan, rawRows, pageSize);
     const queryRef = reference ?? this.#references.put(employeeId, plan.query);
     const result = { queryRef, columns: plan.columns, rows, truncated };
     if (!truncated) return result;

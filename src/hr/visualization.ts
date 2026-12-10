@@ -33,26 +33,32 @@ function failure(error: unknown) {
 }
 
 async function chartData(service: QueryService, employeeId: string, queryRef: string, mode: Exclude<Display, "table">) {
-  const query = service.resolve(employeeId, queryRef);
+  const prepared = service.resolve(employeeId, queryRef);
+  const query = prepared.query;
   const { group, aggregate } = chartFields(query);
   if (mode === "line" && !group.bucket) {
     throw new QueryError("折线图需要按年或月分组。可以调整查询，或改用柱状图。");
   }
   const sorted = mode === "line" ? [{ field: group.field, direction: "asc" as const }] : query.orderBy;
-  const plan = await service.prepare(employeeId, { ...query, orderBy: sorted });
+  const plan = await service.prepare(employeeId, {
+    query: { ...query, orderBy: sorted },
+    pinnedFields: prepared.pinnedFields,
+  });
   const limit = chartLimit[mode];
   const rows = await service.hr.database.query(plan.sql + " LIMIT " + (limit + 1), plan.binds);
   if (rows.length > limit) {
     throw new QueryError("图表分组过多。请缩小筛选范围，或使用表格查阅完整结果。");
   }
+  const valueKey = plan.columnAliases[aggregate.as] ?? aggregate.as;
+  const labelKey = plan.columnAliases[group.field] ?? group.field;
   const points = rows.map((row) => {
-    const raw = row[aggregate.as];
+    const raw = row[valueKey];
     const value = typeof raw === "number" || typeof raw === "bigint" ||
       (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
     if (!Number.isFinite(value) || (mode === "pie" && value < 0)) {
       throw new QueryError("当前统计结果无法绘制此图表。请选择合适的数值统计，或使用表格。");
     }
-    return { label: chartLabel(row[group.field], group.bucket), value };
+    return { label: chartLabel(row[labelKey], group.bucket), value };
   });
   if (mode === "pie" && points.length && !points.some(({ value }) => value > 0)) {
     throw new QueryError("饼图需要至少一个大于零的统计值。");
@@ -77,9 +83,9 @@ export function registerVisualization(
   }, async ({ queryRef, display: mode }) => {
     if (!employeeId) return failure(new QueryError("需要已认证的工号。"));
     try {
-      const query = queries.resolve(employeeId, queryRef);
-      await queries.prepare(employeeId, query);
-      if (mode !== "table") chartFields(query);
+      const prepared = queries.resolve(employeeId, queryRef);
+      await queries.prepare(employeeId, prepared);
+      if (mode !== "table") chartFields(prepared.query);
       return {
         content: [{ type: "text", text: "已打开查询结果 App。" }],
         structuredContent: { queryRef, display: mode },

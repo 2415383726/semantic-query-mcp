@@ -1,6 +1,6 @@
 import { DEPARTMENT_COLUMN, type PublishedDataset } from "./catalog.js";
 import { qualifiedName, quoteIdentifier } from "./database.js";
-import type { SqlValue } from "./database.js";
+import type { DbRow, SqlValue } from "./database.js";
 import type { Filter, QuerySpec } from "./query-schema.js";
 import type { HrAccess } from "./service.js";
 import type { PublishedRelation } from "./relations.js";
@@ -15,15 +15,39 @@ export interface QueryColumn {
   dataType: string;
 }
 
+export interface FieldSource {
+  dataset: string;
+  field: string;
+}
+
+export interface PreparedQuery {
+  query: QuerySpec;
+  pinnedFields: Record<string, FieldSource>;
+}
+
+export interface ColumnPlan {
+  columns: readonly { id: string }[];
+  columnAliases?: Record<string, string>;
+}
+
 export interface QueryPlan {
   sql: string;
   binds: SqlValue[];
   columns: QueryColumn[];
-  query: QuerySpec;
+  columnAliases: Record<string, string>;
+  query: PreparedQuery;
   stable: boolean;
   departmentIds: string[];
   hasDepartmentSources: boolean;
   authorizationSignature: string;
+}
+
+export function mapPlanRow(row: DbRow, plan: ColumnPlan): DbRow {
+  return Object.fromEntries(plan.columns.map(({ id }) => [id, row[plan.columnAliases?.[id] ?? id]]));
+}
+
+export async function* mapPlanRows(rows: AsyncIterable<DbRow>, plan: ColumnPlan): AsyncIterable<DbRow> {
+  for await (const row of rows) yield mapPlanRow(row, plan);
 }
 
 export function accessibleDataset(access: HrAccess, id: string): PublishedDataset {
@@ -146,20 +170,36 @@ interface Projection extends QueryColumn {
 
 const aggregateLabels = { count: "计数", countDistinct: "去重计数", sum: "合计", avg: "平均", min: "最小", max: "最大" };
 const aggregateNames = { count: "COUNT", countDistinct: "COUNT", sum: "SUM", avg: "AVG", min: "MIN", max: "MAX" };
+const MAX_SQL_IDENTIFIER_BYTES = 128;
 
-export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: PublishedRelation[] }): QueryPlan {
+export function compileQuery(
+  query: QuerySpec,
+  access: HrAccess & { relations?: PublishedRelation[] },
+  pinnedFields?: Record<string, FieldSource>,
+): QueryPlan {
   const sources = querySources(query, access);
   const primary = sources[0]!;
+  const resolvedPins: Record<string, FieldSource> = {};
+  const pin = (id: string, source: Source, fieldId: string) => {
+    resolvedPins[id] = { dataset: source.dataset.id, field: fieldId };
+    return sourceField(source, fieldId);
+  };
   const resolveField = (id: string) => {
+    const pinned = pinnedFields?.[id];
+    if (pinned) {
+      const source = sources.find(({ dataset }) => dataset.id === pinned.dataset);
+      if (!source) throw new QueryError(`字段 ${id} 的来源对象已不可用，请重新查询。`);
+      return pin(id, source, pinned.field);
+    }
     const qualified = sources
       .filter((source) => id.startsWith(source.dataset.id + "."))
       .sort((left, right) => right.dataset.id.length - left.dataset.id.length)[0];
-    if (qualified) return sourceField(qualified, id.slice(qualified.dataset.id.length + 1));
-    if (primary.dataset.fields.some((field) => field.id === id)) return sourceField(primary, id);
+    if (qualified) return pin(id, qualified, id.slice(qualified.dataset.id.length + 1));
+    if (primary.dataset.fields.some((field) => field.id === id)) return pin(id, primary, id);
     const joined = sources.slice(1).filter((source) => source.dataset.fields.some((field) => field.id === id));
-    if (joined.length === 1) return sourceField(joined[0]!, id);
+    if (joined.length === 1) return pin(id, joined[0]!, id);
     if (joined.length > 1) throw new QueryError(`字段 ${id} 在多个联查对象中都存在，请使用“对象标识.字段标识”指定来源。`);
-    return sourceField(primary, id);
+    return pin(id, primary, id);
   };
 
   const groups = (query.groupBy ?? []).map(({ field: id, bucket }): Projection => {
@@ -216,20 +256,45 @@ export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: 
     : stable ? keySources.flatMap((source) => source.dataset.sortFields.map((id) => sourceField(source, id).sql)) : [];
   for (const key of keys) if (!sortFields.has(key)) sortFields.set(key, "ASC");
   const order = sortFields.size ? " ORDER BY " + [...sortFields].map(([field, direction]) => field + " " + direction).join(", ") : "";
-  const select = projection.map(({ id, sql }) => sql + " AS " + quoteIdentifier(id)).join(", ");
+  const columnAliases: Record<string, string> = {};
+  const usedAliases = new Set(projection.map(({ id }) => id.toUpperCase()));
+  let aliasIndex = 0;
+  for (const { id } of projection) {
+    if (Buffer.byteLength(id, "utf8") <= MAX_SQL_IDENTIFIER_BYTES) {
+      columnAliases[id] = id;
+      continue;
+    }
+    let alias: string;
+    do {
+      alias = "hr_col_" + aliasIndex++;
+    } while (usedAliases.has(alias.toUpperCase()));
+    usedAliases.add(alias.toUpperCase());
+    columnAliases[id] = alias;
+  }
+  const select = projection.map(({ id, sql }) => sql + " AS " + quoteIdentifier(columnAliases[id]!)).join(", ");
 
+  const fieldSignature = Object.keys(resolvedPins).sort().map((id) => [
+    id, resolvedPins[id]!.dataset, resolvedPins[id]!.field,
+  ]);
   return {
     sql: "SELECT " + select + " FROM " + from + where + grouped + order,
     binds,
     columns: projection.map(({ id, label, dataType }) => ({ id, label, dataType })),
-    query: aggregated ? query : { ...query, fields: detailIds },
+    columnAliases,
+    query: {
+      query: aggregated ? query : { ...query, fields: detailIds },
+      pinnedFields: resolvedPins,
+    },
     stable,
     departmentIds,
     hasDepartmentSources,
-    authorizationSignature: JSON.stringify(sources.map(({ dataset, join }) => [
-      dataset.schema, dataset.name, dataset.scope, [...(join ? [
-        join.relation.id, join.relation.fromDataset, join.relation.fromField, join.relation.toField, join.relation.kind,
-      ] : [])],
-    ])),
+    authorizationSignature: JSON.stringify({
+      sources: sources.map(({ dataset, join }) => [
+        dataset.schema, dataset.name, dataset.scope, [...(join ? [
+          join.relation.id, join.relation.fromDataset, join.relation.fromField, join.relation.toField, join.relation.kind,
+        ] : [])],
+      ]),
+      fields: fieldSignature,
+    }),
   };
 }
