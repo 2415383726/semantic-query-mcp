@@ -41,9 +41,10 @@ API_KEYS=local-example-key corepack pnpm start
 | `DM_BUSINESS_SCHEMA` | 表和视图所在的业务 Schema |
 | `DM_PERMISSION_SCHEMA` | 权限表及角色视图所在的 Schema，缺省与业务 Schema 相同 |
 | `HR_ADMIN_USER`、`HR_ADMIN_PASSWORD` | 管理网页的单管理员凭据 |
-| `HR_STATE_DIR` | SQLite 状态目录，Docker 镜像默认 `/app/data` |
+| `HR_STATE_DIR` | SQLite 和临时导出文件目录，Docker 镜像默认 `/app/data` |
+| `HR_PUBLIC_BASE_URL` | Agent 可访问的服务基址，例如 `http://127.0.0.1:3000`，用于生成下载链接 |
 
-构建和运行镜像时，在私有环境文件中设置凭据与连接参数。将状态目录挂载到 Docker 卷，重建容器后仍保留发布及角色授权配置。
+构建和运行镜像时，在私有环境文件中设置凭据、连接参数和下载基址。将状态目录挂载到 Docker 卷，重建容器后仍保留发布、角色授权和导出任务。下载时携带创建任务的工号及有效 API Key，或通过 `token` 请求头或 `Authorization: Bearer …` 传递有效的网关用户令牌。
 
 ```sh
 docker build -t hr-mcp-admin .

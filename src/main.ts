@@ -6,8 +6,10 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { authenticatedEmployeeId, createAuthentication } from "./auth.js";
 import { createTimeServer, TIME_APP_URI } from "./time-app.js";
 import { createAdminRouter, type AdminCredentials } from "./hr/admin.js";
-import { configureHr } from "./hr/config.js";
+import { configureHr, type ExportFileConfiguration } from "./hr/config.js";
 import { registerDiscoveryTools } from "./hr/discovery.js";
+import { createExportService, EXPORT_DOWNLOAD_ROUTE } from "./hr/export-service.js";
+import { createExportDownloadHandler, registerExportTools } from "./hr/export-tools.js";
 import { QueryService } from "./hr/query-service.js";
 import { registerQueryTool } from "./hr/query-tool.js";
 import type { HrService } from "./hr/service.js";
@@ -19,6 +21,7 @@ export async function createHttpApplication(options: {
   host?: string;
   hr?: HrService;
   admin?: AdminCredentials;
+  exportFiles?: ExportFileConfiguration;
 }) {
   const timeZone = options.timeZone ?? "Asia/Shanghai";
   const host = options.host ?? "127.0.0.1";
@@ -29,8 +32,11 @@ export async function createHttpApplication(options: {
   new Intl.DateTimeFormat("en-GB", { timeZone });
   const html = await readFile(new URL("../app/index.html", import.meta.url), "utf8");
   const app = createMcpExpressApp({ host });
-  const { hr, admin } = options;
+  const { hr, admin, exportFiles } = options;
   const queries = hr && new QueryService(hr);
+  const exportService = hr && queries && exportFiles
+    ? createExportService({ ...exportFiles, queries, database: hr.database })
+    : undefined;
   if (hr && admin) app.use("/admin", createAdminRouter(hr, admin));
   const handler = toNodeHandler(createMcpHandler(
     ({ authInfo }) => {
@@ -38,16 +44,28 @@ export async function createHttpApplication(options: {
       const server = createTimeServer({ employeeId, html, timeZone });
       if (hr) registerDiscoveryTools(server, hr, employeeId);
       if (queries) registerQueryTool(server, queries, employeeId);
+      if (exportService) registerExportTools(server, exportService, employeeId);
       return server;
     },
     { legacy: "stateless" },
   ));
 
-  const authenticate = createAuthentication({ apiKeys: options.apiKeys, publicAppUri: TIME_APP_URI, introspectUrl });
-  app.all("/mcp", authenticate, async (request, response) => {
+  const authentication = { apiKeys: options.apiKeys, publicAppUri: TIME_APP_URI, introspectUrl };
+  if (exportService) {
+    app.get(
+      EXPORT_DOWNLOAD_ROUTE,
+      createAuthentication({ ...authentication, mode: "download" }),
+      createExportDownloadHandler(exportService),
+    );
+  }
+  app.all("/mcp", createAuthentication(authentication), async (request, response) => {
     await handler(request, response, request.body);
   });
-  return app;
+  return Object.assign(app, {
+    async closeExports() {
+      await exportService?.close();
+    },
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -66,7 +84,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   if (hrOptions.hr) {
     const close = () => listener.close(() => {
-      void hrOptions.hr?.close().catch(() => { process.exitCode = 1; });
+      void app.closeExports().finally(() => hrOptions.hr?.close()).catch(() => { process.exitCode = 1; });
     });
     process.once("SIGTERM", close);
     process.once("SIGINT", close);
