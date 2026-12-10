@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,16 +13,29 @@ const credentials = { username: "dm8-e2e-admin", password: "dm8-e2e-only" };
 const apiKey = "dm8-e2e-key";
 const datasets = {
   V_HR_ROSTER: {
+    scope: "department",
     sortFields: ["PSN_CODE"],
     fields: ["PSN_CODE", "DEPT_ID", "NAME", "EMPLOYMENT_TYPE", "HIRED_ON", "INTERNAL_NOTE"],
   },
   V_HR_ASSIGNMENTS: {
+    scope: "department",
     sortFields: ["ASSIGNMENT_ID"],
     fields: ["ASSIGNMENT_ID", "PSN_CODE", "DEPT_ID", "TITLE"],
   },
   V_HR_ALLOWANCES: {
+    scope: "department",
     sortFields: ["ALLOWANCE_ID"],
     fields: ["ALLOWANCE_ID", "ASSIGNMENT_ID", "DEPT_ID", "AMOUNT"],
+  },
+  HR_EMPLOYMENT_TYPE: {
+    scope: "shared",
+    sortFields: [],
+    fields: ["TYPE_NAME", "TYPE_GROUP"],
+  },
+  V_HR_EXPORT_ROWS: {
+    scope: "department",
+    sortFields: ["ROW_ID"],
+    fields: ["ROW_ID", "DEPT_ID", "LABEL"],
   },
 };
 
@@ -57,7 +70,7 @@ async function listen(testContext) {
   app = await createHttpApplication({ ...options, apiKeys: [apiKey] });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return "http://127.0.0.1:" + server.address().port;
+  return { origin: "http://127.0.0.1:" + server.address().port, stateDir: state };
 }
 
 function jsonRequest(method, body, headers = {}) {
@@ -108,19 +121,21 @@ async function runQuery(origin, input, employeeId) {
 }
 
 async function publishFixture(admin) {
-  for (const [name, { sortFields, fields }] of Object.entries(datasets)) {
+  for (const [name, { scope, sortFields, fields }] of Object.entries(datasets)) {
     await admin("/datasets", "PUT", {
       name,
-      scope: "department",
+      scope,
       sortFields,
-      fields: fields.map((name) => ({ name, filterValues: name === "EMPLOYMENT_TYPE" })),
+      fields: fields.map((field) => ({ name: field, filterValues: field === "EMPLOYMENT_TYPE" || field === "HIRED_ON" })),
     });
   }
   await admin("/roles/base/grants", "PUT", {
-    grants: Object.entries(datasets).map(([datasetId, { fields }]) => ({
-      datasetId,
-      fieldIds: fields.filter((name) => name !== "INTERNAL_NOTE" && name !== "HIRED_ON"),
-    })),
+    grants: Object.entries(datasets)
+      .filter(([, { scope }]) => scope === "department")
+      .map(([datasetId, { fields }]) => ({
+        datasetId,
+        fieldIds: fields.filter((name) => name !== "INTERNAL_NOTE" && name !== "HIRED_ON"),
+      })),
   });
   await admin("/roles/detail/grants", "PUT", {
     grants: [{ datasetId: "V_HR_ROSTER", fieldIds: ["HIRED_ON"] }],
@@ -128,13 +143,14 @@ async function publishFixture(admin) {
   for (const relation of [
     { id: "roster-assignments", label: "人员任职", fromDataset: "V_HR_ROSTER", fromField: "PSN_CODE", toDataset: "V_HR_ASSIGNMENTS", toField: "PSN_CODE" },
     { id: "assignments-allowances", label: "任职津贴", fromDataset: "V_HR_ASSIGNMENTS", fromField: "ASSIGNMENT_ID", toDataset: "V_HR_ALLOWANCES", toField: "ASSIGNMENT_ID" },
+    { id: "roster-type", label: "人员类别", fromDataset: "V_HR_ROSTER", fromField: "EMPLOYMENT_TYPE", toDataset: "HR_EMPLOYMENT_TYPE", toField: "TYPE_NAME" },
   ]) {
     await admin("/relationships", "PUT", { ...relation, kind: "left", cardinality: "one-to-many" });
   }
 }
 
-async function finishedExport(origin, exportId) {
-  for (let attempt = 0; attempt < 40; attempt++) {
+async function finishedExport(origin, exportId, attempts = 40) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const result = await tool(origin, "hr_get_export_status", { exportId });
     assert.notEqual(result.isError, true, JSON.stringify(result));
     const status = result.structuredContent;
@@ -148,7 +164,7 @@ test("达梦 8 端到端验证授权查询、联查统计、可视化和文件�
   skip: enabled ? false : "设置 HR_DM8_E2E=1 后连接独立达梦测试实例",
   timeout: 45_000,
 }, async (t) => {
-  const origin = await listen(t);
+  const { origin } = await listen(t);
   const admin = await adminClient(origin);
   const { objects } = await admin("/objects");
   assert.equal(objects.find(({ name }) => name === "V_HR_ROSTER")?.description, "在职人员名册");
@@ -212,6 +228,21 @@ test("达梦 8 端到端验证授权查询、联查统计、可视化和文件�
   assert.deepEqual(new Set(candidates.structuredContent.values.map(({ value }) => value)), new Set(["正式", "合同"]));
   const searched = await tool(origin, "hr_get_filter_values", { dataset: "V_HR_ROSTER", field: "EMPLOYMENT_TYPE", search: "正" });
   assert.deepEqual(searched.structuredContent.values, [{ value: "正式", label: "正式" }]);
+  const hiredOn = await tool(origin, "hr_get_filter_values", { dataset: "V_HR_ROSTER", field: "HIRED_ON" });
+  assert.deepEqual(hiredOn.structuredContent.values.map(({ value }) => value), ["2024-01-01", "2024-01-15", "2025-02-01"]);
+
+  const coded = await runQuery(origin, {
+    query: { dataset: "V_HR_ROSTER", joins: [{ relation: "roster-type" }], fields: ["PSN_CODE", "TYPE_GROUP"] },
+  });
+  assert.deepEqual(coded.rows.map(({ PSN_CODE, TYPE_GROUP }) => [PSN_CODE, TYPE_GROUP]).sort(), [
+    ["0001", "在岗"],
+    ["0004", "在岗"],
+    ["0005", "在岗"],
+  ]);
+  const codedOther = await runQuery(origin, {
+    query: { dataset: "V_HR_ROSTER", joins: [{ relation: "roster-type" }], fields: ["PSN_CODE", "TYPE_GROUP"] },
+  }, "0002");
+  assert.deepEqual(codedOther.rows, [{ PSN_CODE: "0002", TYPE_GROUP: "派驻" }]);
 
   const counts = await runQuery(origin, {
     query: {
@@ -252,4 +283,58 @@ test("达梦 8 端到端验证授权查询、联查统计、可视化和文件�
   assert.deepEqual(Object.fromEntries(excelGroups), { "正式": 2, "合同": 1 });
   await admin("/roles/base/grants", "PUT", { grants: [] });
   assert.equal((await fetchFile("0001")).status, 403);
+});
+
+test("达梦 8 大导出与并发查询", {
+  skip: enabled ? false : "设置 HR_DM8_E2E=1 后连接独立达梦测试实例",
+  timeout: 180_000,
+}, async (t) => {
+  const { origin, stateDir } = await listen(t);
+  const admin = await adminClient(origin);
+  await publishFixture(admin);
+
+  const enqueue = async (query) => {
+    const validated = await tool(origin, "hr_query", { query, validateOnly: true });
+    assert.notEqual(validated.isError, true, JSON.stringify(validated));
+    assert.ok(validated.structuredContent?.queryRef, JSON.stringify(validated));
+    const queued = await tool(origin, "hr_export_query", { queryRef: validated.structuredContent.queryRef });
+    assert.notEqual(queued.isError, true, JSON.stringify(queued));
+    assert.ok(queued.structuredContent?.exportId, JSON.stringify(queued));
+    return queued.structuredContent.exportId;
+  };
+  const statusOf = async (exportId) => {
+    const result = await tool(origin, "hr_get_export_status", { exportId });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    return result.structuredContent;
+  };
+
+  const started = Date.now();
+  const firstId = await enqueue({
+    dataset: "V_HR_EXPORT_ROWS",
+    fields: ["ROW_ID"],
+    filter: { field: "ROW_ID", op: "lte", value: 200000 },
+  });
+  let status = await statusOf(firstId);
+  let concurrent = 0;
+  for (let attempt = 0; attempt < 500 && (status.status === "queued" || status.status === "running"); attempt++) {
+    const counted = await runQuery(origin, {
+      query: { dataset: "V_HR_ROSTER", aggregations: [{ op: "count", as: "total" }] },
+    });
+    assert.deepEqual(counted.rows, [{ total: 3 }]);
+    concurrent++;
+    await delay(200);
+    status = await statusOf(firstId);
+  }
+  assert.ok(concurrent > 0, "大导出期间普通查询仍可完成");
+  assert.equal(status.status, "completed", JSON.stringify(status));
+  assert.equal(status.rows, 200_000);
+
+  const failedId = await enqueue({ dataset: "V_HR_EXPORT_ROWS", fields: ["ROW_ID"] });
+  const failed = await finishedExport(origin, failedId, 500);
+  assert.equal(failed.status, "failed", JSON.stringify(failed));
+  assert.match(failed.message, /200,000/u);
+  const files = await readdir(join(stateDir, "export-files"));
+  assert.equal(files.some((name) => name.startsWith(failedId)), false, files.join(","));
+
+  console.info(`达梦 8 大导出与并发查询：${Date.now() - started} ms，maxRSS ${process.resourceUsage().maxRSS} KB，导出期间并发查询 ${concurrent} 次`);
 });

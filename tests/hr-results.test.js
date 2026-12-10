@@ -73,6 +73,8 @@ test("筛选候选值使用工号的部门范围，指南只提供有权读取�
   assert.equal((await app.call("hr_get_filter_values", { dataset, field: "PSN_CODE" })).isError, true);
   const glossary = await app.call("hr_learn", { topic: "glossary", dataset, term: "类别" });
   assert.deepEqual(glossary.structuredContent.definitions, [{ label: "人员类别", description: "人员类别口径" }]);
+  const catalogGlossary = await app.call("hr_learn", { topic: "glossary", term: "人员" });
+  assert.deepEqual(catalogGlossary.structuredContent.definitions, [{ label: "人员类别", description: "人员类别口径" }]);
   const guide = await app.call("hr_learn", { topic: "statistics" });
   assert.match(guide.content[0].text, /countDistinct/u);
 });

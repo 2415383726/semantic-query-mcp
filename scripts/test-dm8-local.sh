@@ -29,6 +29,22 @@ dm8_test_dba="$(test_password)"
 dm8_container="$(docker run -d --label hr-mcp-admin.test=dm8 --env-file "$dm8_test_dir/start.env"   --publish 127.0.0.1::5236 "$dm8_image")"
 dm8_port="$(docker port "$dm8_container" 5236/tcp)"
 dm8_port="${dm8_port##*:}"
+
+# The driver can wait indefinitely when the listener accepts connections before
+# the instance finishes opening, so gate on the server's own ready message.
+dm8_ready=""
+for _ in $(seq 1 120); do
+  dm8_logs="$(docker logs "$dm8_container" 2>&1 || true)"
+  if [[ "$dm8_logs" == *"SYSTEM IS READY"* ]]; then dm8_ready=1; break; fi
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$dm8_container")" != "true" ]]; then break; fi
+  sleep 1
+done
+if [[ -z "$dm8_ready" ]]; then
+  printf '%s\n' "$dm8_logs" | tail -20 >&2
+  echo "Local DM8 did not become ready in time" >&2
+  exit 1
+fi
+
 dm8_reader_pwd="$(test_password)"
 dm8_node_options="${HR_TEST_DM_NODE_OPTIONS:---openssl-legacy-provider}"
 
@@ -40,13 +56,20 @@ import dmdb from "dmdb";
 
 const options = new URLSearchParams({ user: "SYSDBA", password: process.env.HR_TEST_DBA_PASSWORD });
 const deadline = Date.now() + 90_000;
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("connection attempt timed out")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 let pool;
 while (!pool && Date.now() < deadline) {
   try {
-    pool = await dmdb.createPool({
+    pool = await withTimeout(dmdb.createPool({
       connectString: "dm://127.0.0.1:" + process.env.DM_PORT + "?" + options,
-      poolMin: 1, poolMax: 1, poolAlias: "fixture",
-    });
+      poolMin: 1, poolMax: 1, poolAlias: "fixture", connectTimeout: 5000,
+    }), 10_000);
   } catch {
     await delay(1000);
   }
