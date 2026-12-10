@@ -1,10 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import type { HrService } from "./service.js";
-
-function failure(text: string) {
-  return { isError: true, content: [{ type: "text" as const, text }] };
-}
+import { toolFailure } from "./tool-response.js";
 
 export function registerDiscoveryTools(server: McpServer, hr: HrService, employeeId?: string): void {
   server.registerTool("hr_list_datasets", {
@@ -13,7 +10,7 @@ export function registerDiscoveryTools(server: McpServer, hr: HrService, employe
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => {
-    if (!employeeId) return failure("需要已认证的工号。");
+    if (!employeeId) return toolFailure("需要已认证的工号。");
     try {
       const { datasets } = await hr.access(employeeId);
       const available = datasets.map(({ id, label, description }) => ({ id, label, description }));
@@ -22,21 +19,21 @@ export function registerDiscoveryTools(server: McpServer, hr: HrService, employe
         structuredContent: { datasets: available },
       };
     } catch {
-      return failure("暂时无法读取 HR 发布目录。");
+      return toolFailure("暂时无法读取 HR 发布目录。");
     }
   });
 
   server.registerTool("hr_describe_dataset", {
     title: "查看 HR 对象详情",
-    description: "返回指定发布对象的授权字段、类型、说明、行粒度、联查关系和统计指标。",
+    description: "返回指定发布对象的授权字段、类型、说明、行粒度、联查关系和统计指标。联查对象的字段可直接用字段标识；当多个对象存在同名字段时用 对象标识.字段标识。",
     inputSchema: z.object({ datasetId: z.string().min(1).max(256) }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ datasetId }) => {
-    if (!employeeId) return failure("需要已认证的工号。");
+    if (!employeeId) return toolFailure("需要已认证的工号。");
     try {
       const { datasets, relations } = await hr.access(employeeId);
       const dataset = datasets.find(({ id }) => id === datasetId);
-      if (!dataset) return failure("该发布对象不可访问。");
+      if (!dataset) return toolFailure("该发布对象不可访问。");
       const output = {
         id: dataset.id,
         label: dataset.label,
@@ -53,7 +50,7 @@ export function registerDiscoveryTools(server: McpServer, hr: HrService, employe
         structuredContent: { dataset: output },
       };
     } catch {
-      return failure("暂时无法读取 HR 发布目录。");
+      return toolFailure("暂时无法读取 HR 发布目录。");
     }
   });
 }

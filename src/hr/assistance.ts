@@ -4,6 +4,7 @@ import { qualifiedName } from "./database.js";
 import type { SqlValue } from "./database.js";
 import { accessibleDataset, accessibleField, columnSql, departmentFilter, QueryError } from "./query-compiler.js";
 import type { HrService } from "./service.js";
+import { toolFailure } from "./tool-response.js";
 
 const topics = {
   query: [
@@ -20,14 +21,11 @@ const topics = {
     "按类别统计时，在 groupBy 中指定类别字段，用 aggregations 定义聚合。",
     "人数用 {op:'countDistinct',field:'工号字段标识',as:'people'}。单个工号有多条任职记录时，明细仍返回这些记录。",
     "多表统计使用对象详情提供的已登记关系。先关联的对象须已经出现在当前查询路径中。",
+    "联查对象的字段可直接用字段标识；当多个对象存在同名字段时用 对象标识.字段标识。",
   ],
 } as const;
 
 const MAX_FILTER_VALUES = 20;
-
-function failure(text: string) {
-  return { isError: true, content: [{ type: "text" as const, text }] };
-}
 
 export function registerAssistanceTools(server: McpServer, hr: HrService, employeeId?: string): void {
   server.registerTool("hr_get_filter_values", {
@@ -40,15 +38,12 @@ export function registerAssistanceTools(server: McpServer, hr: HrService, employ
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ dataset, field, search }) => {
-    if (!employeeId) return failure("需要已认证的工号。");
+    if (!employeeId) return toolFailure("需要已认证的工号。");
     try {
       const access = await hr.access(employeeId);
       const source = accessibleDataset(access, dataset);
       const selected = accessibleField(source, field);
-      if (!selected.filterValues) return failure("该字段未启用候选值查询。");
-      if (!/^(CHAR|VARCHAR|NCHAR|NVARCHAR|DEC|NUM|INT|BIGINT|SMALLINT|TINYINT|DOUBLE|FLOAT|REAL)/iu.test(selected.dataType)) {
-        return failure("该字段类型暂不支持筛选候选值。");
-      }
+      if (!selected.filterValues) return toolFailure("该字段未启用候选值查询。");
       const alias = "C";
       const expression = columnSql(alias, selected.name);
       const binds: SqlValue[] = [];
@@ -72,7 +67,7 @@ export function registerAssistanceTools(server: McpServer, hr: HrService, employ
       const text = truncated ? "请使用更具体的候选值关键词。" : "候选值已返回。";
       return { content: [{ type: "text", text }], structuredContent: { values, truncated } };
     } catch (error) {
-      return failure(error instanceof QueryError ? error.message : "暂时无法读取筛选候选值。");
+      return toolFailure(error instanceof QueryError ? error.message : "暂时无法读取筛选候选值。");
     }
   });
 
@@ -86,26 +81,33 @@ export function registerAssistanceTools(server: McpServer, hr: HrService, employ
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ topic, dataset, term }) => {
-    if (!employeeId) return failure("需要已认证的工号。");
+    if (!employeeId) return toolFailure("需要已认证的工号。");
     if (topic !== "glossary") {
       return { content: [{ type: "text", text: topics[topic].join("\n") }], structuredContent: { topic, instructions: [...topics[topic]] } };
     }
-    if (!dataset) return failure("查询术语时请指定一个发布对象。");
     try {
-      const source = accessibleDataset(await hr.access(employeeId), dataset);
+      const access = await hr.access(employeeId);
+      const sources = dataset ? [accessibleDataset(access, dataset)] : access.datasets;
       const matches = (text: string) => !term || text.toLowerCase().includes(term.toLowerCase());
-      const definitions = [
+      const seen = new Set<string>();
+      const definitions = sources.flatMap((source) => [
         { label: source.label, description: source.description || source.grain },
         ...source.fields,
         ...(source.metrics ?? []),
-      ].filter(({ label, description }) => description && matches(label + " " + description))
+      ]).filter(({ label, description }) => description && matches(label + " " + description))
+        .filter(({ label, description }) => {
+          const key = label + "\u0000" + description;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
         .slice(0, 20).map(({ label, description }) => ({ label, description }));
       return {
         content: [{ type: "text", text: definitions.map(({ label, description }) => label + "：" + description).join("\n") || "没有匹配的术语。" }],
         structuredContent: { definitions },
       };
     } catch (error) {
-      return failure(error instanceof QueryError ? error.message : "暂时无法读取业务术语。");
+      return toolFailure(error instanceof QueryError ? error.message : "暂时无法读取业务术语。");
     }
   });
 }

@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 
-const identifier = z.string().min(1).max(128);
+const identifier = z.string().min(1).max(300);
 const scalar = z.union([z.string().max(4096), z.number(), z.boolean()]);
 
 type QueryValue = z.infer<typeof scalar>;

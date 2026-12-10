@@ -47,7 +47,7 @@ async function fixture(t, options = {}) {
           query: resolved,
           columns,
           hasDepartmentSources: !options.shared,
-          departmentIds: state.departmentIds,
+          departmentIds: options.shared ? [] : state.departmentIds,
           authorizationSignature: state.signature,
         };
       },

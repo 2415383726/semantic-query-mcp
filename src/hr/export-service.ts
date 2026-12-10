@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { SqlValue } from "./database.js";
 import { ExportContentError, MAX_EXCEL_ROWS, writeExportWorkbook } from "./xlsx-export.js";
 import type { ExportColumn } from "./xlsx-export.js";
 
@@ -11,8 +12,6 @@ const DOWNLOAD_TTL_MS = 15 * 60_000;
 const ERROR_TTL_MS = 24 * 60 * 60_000;
 const DOWNLOAD_PATH = "exports/";
 export const EXPORT_DOWNLOAD_ROUTE = "/exports/:exportId";
-
-type SqlValue = string | number | boolean | null;
 
 interface ExportPlan {
   sql: string;
@@ -274,8 +273,7 @@ export class ExportService<Query> {
             signature=?, columnIdsJson=?, leaseUntil=NULL
         WHERE exportId=? AND attempt=?
       `).run(
-        count, this.#now() + DOWNLOAD_TTL_MS, JSON.stringify(plan.query),
-        JSON.stringify(plan.hasDepartmentSources ? plan.departmentIds : []),
+        count, this.#now() + DOWNLOAD_TTL_MS, JSON.stringify(plan.query), JSON.stringify(plan.departmentIds),
         plan.authorizationSignature, JSON.stringify(plan.columns.map(({ id }) => id)), exportId, attempt,
       );
       if (result.changes === 0) rmSync(finalPath, { force: true });

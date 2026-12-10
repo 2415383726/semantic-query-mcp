@@ -1,4 +1,4 @@
-import type { PublishedDataset } from "./catalog.js";
+import { DEPARTMENT_COLUMN, type PublishedDataset } from "./catalog.js";
 import { qualifiedName, quoteIdentifier } from "./database.js";
 import type { SqlValue } from "./database.js";
 import type { Filter, QuerySpec } from "./query-schema.js";
@@ -24,7 +24,6 @@ export interface QueryPlan {
   departmentIds: string[];
   hasDepartmentSources: boolean;
   authorizationSignature: string;
-  authorizationSources: { datasetId: string; scope: PublishedDataset["scope"]; fieldIds: string[] }[];
 }
 
 export function accessibleDataset(access: HrAccess, id: string): PublishedDataset {
@@ -80,7 +79,7 @@ export function departmentFilter(
   binds: SqlValue[],
 ): string | undefined {
   if (dataset.scope === "shared") return;
-  const column = columnSql(alias, "DEPT_ID");
+  const column = columnSql(alias, DEPARTMENT_COLUMN);
   if (departmentIds.length === 0) {
     // A bound NULL matches no department without DM rewriting an empty source to SYS.SYSDUAL.
     binds.push(null);
@@ -98,12 +97,11 @@ export function departmentFilter(
 interface Source {
   dataset: PublishedDataset;
   alias: string;
-  usedFields: Set<string>;
   join?: { relation: PublishedRelation; from: Source };
 }
 
 function querySources(query: QuerySpec, access: HrAccess & { relations?: PublishedRelation[] }): Source[] {
-  const sources: Source[] = [{ dataset: accessibleDataset(access, query.dataset), alias: "S0", usedFields: new Set() }];
+  const sources: Source[] = [{ dataset: accessibleDataset(access, query.dataset), alias: "S0" }];
   for (const selected of query.joins ?? []) {
     const relation = access.relations?.find(({ id }) => id === selected.relation);
     const from = relation && sources.find(({ dataset }) => dataset.id === relation.fromDataset);
@@ -113,7 +111,6 @@ function querySources(query: QuerySpec, access: HrAccess & { relations?: Publish
     sources.push({
       dataset: accessibleDataset(access, relation.toDataset),
       alias: "S" + sources.length,
-      usedFields: new Set(),
       join: { relation, from },
     });
   }
@@ -122,7 +119,6 @@ function querySources(query: QuerySpec, access: HrAccess & { relations?: Publish
 
 function sourceField(source: Source, id: string) {
   const field = accessibleField(source.dataset, id);
-  source.usedFields.add(field.id);
   return { field, sql: columnSql(source.alias, field.name) };
 }
 
@@ -155,11 +151,14 @@ export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: 
   const sources = querySources(query, access);
   const primary = sources[0]!;
   const resolveField = (id: string) => {
+    const qualified = sources
+      .filter((source) => id.startsWith(source.dataset.id + "."))
+      .sort((left, right) => right.dataset.id.length - left.dataset.id.length)[0];
+    if (qualified) return sourceField(qualified, id.slice(qualified.dataset.id.length + 1));
     if (primary.dataset.fields.some((field) => field.id === id)) return sourceField(primary, id);
-    for (const source of sources) {
-      const prefix = source.dataset.id + ".";
-      if (id.startsWith(prefix)) return sourceField(source, id.slice(prefix.length));
-    }
+    const joined = sources.slice(1).filter((source) => source.dataset.fields.some((field) => field.id === id));
+    if (joined.length === 1) return sourceField(joined[0]!, id);
+    if (joined.length > 1) throw new QueryError(`字段 ${id} 在多个联查对象中都存在，请使用“对象标识.字段标识”指定来源。`);
     return sourceField(primary, id);
   };
 
@@ -232,8 +231,5 @@ export function compileQuery(query: QuerySpec, access: HrAccess & { relations?: 
         join.relation.id, join.relation.fromDataset, join.relation.fromField, join.relation.toField, join.relation.kind,
       ] : [])],
     ])),
-    authorizationSources: sources.map(({ dataset, usedFields }) => ({
-      datasetId: dataset.id, scope: dataset.scope, fieldIds: [...usedFields].sort(),
-    })).sort((left, right) => left.datasetId.localeCompare(right.datasetId)),
   };
 }
