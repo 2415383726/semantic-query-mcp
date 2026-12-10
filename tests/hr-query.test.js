@@ -40,7 +40,7 @@ before(async () => {
       queryCalls.push({ sql, binds });
       const match = /LIMIT (\d+) OFFSET (\d+)$/u.exec(sql);
       assert.ok(match, "后端只能读取该页结果及探测行");
-      if (/\b1 = 0\b/u.test(sql)) return [];
+      if (binds[0] === null) return [];
       const [, limit, offset] = match.map(Number);
       return rows.slice(offset, offset + limit);
     },

@@ -23,11 +23,11 @@ export function authenticatedEmployeeId(authInfo?: AuthInfo): string | undefined
 
 export function createAuthentication(options: {
   apiKeys: readonly string[];
-  publicAppUri: string;
+  publicAppUris: readonly string[];
   introspectUrl?: URL;
   mode?: "mcp" | "download";
 }): RequestHandler {
-  const { apiKeys, publicAppUri, introspectUrl, mode = "mcp" } = options;
+  const { apiKeys, publicAppUris, introspectUrl, mode = "mcp" } = options;
   const keyDigests = apiKeys.filter((key) => key.trim() !== "").map(keyDigest);
 
   return async (request, response, next) => {
@@ -66,7 +66,7 @@ export function createAuthentication(options: {
       method === "tools/list" ||
       method === "ping" ||
       (typeof method === "string" && method.startsWith("notifications/")) ||
-      (method === "resources/read" && body?.params?.uri === publicAppUri)
+      (method === "resources/read" && typeof body?.params?.uri === "string" && publicAppUris.includes(body.params.uri))
     )) {
       next();
       return;

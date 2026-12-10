@@ -80,8 +80,12 @@ export function departmentFilter(
   binds: SqlValue[],
 ): string | undefined {
   if (dataset.scope === "shared") return;
-  if (departmentIds.length === 0) return "1 = 0";
   const column = columnSql(alias, "DEPT_ID");
+  if (departmentIds.length === 0) {
+    // A bound NULL matches no department without DM rewriting an empty source to SYS.SYSDUAL.
+    binds.push(null);
+    return column + " = ?";
+  }
   const clauses: string[] = [];
   for (let offset = 0; offset < departmentIds.length; offset += 500) {
     const chunk = departmentIds.slice(offset, offset + 500);

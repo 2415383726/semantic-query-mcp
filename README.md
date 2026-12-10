@@ -1,10 +1,10 @@
 # HR MCP Admin
 
-HR 管理查询服务的 MCP App 壳子。目前提供时间工具 `demo_show_current_time`，工具结果附有时区和可在 MCP App 宿主中加载的卡片。
+HR 管理查询服务。连接达梦 8 后，单位领导和 HR 负责人可以按工号权限查名册、联查统计、打开 MCP 结果卡片和导出 Excel。时间工具 `demo_show_current_time` 可独立运行。
 
 ## 项目设计
 
-后续业务的交付范围、验收条件和历次设计决策从 [HR 管理查询规格](.scratch/hr-query/spec.md) 查阅。时间工具的已验收范围见 [时间 Demo 规格](.scratch/mcp-time-demo/spec.md)，业务词汇见 [领域术语](CONTEXT.md)。
+业务交付范围、验收条件和历次设计决策从 [HR 管理查询规格](.scratch/hr-query/spec.md) 查阅。时间工具的已验收范围见 [时间 Demo 规格](.scratch/mcp-time-demo/spec.md)，业务词汇见 [领域术语](CONTEXT.md)。
 
 ## 本地运行
 
@@ -32,7 +32,7 @@ API_KEYS=local-example-key corepack pnpm start
 
 ## 启用 HR 发布目录
 
-配置以下环境变量后，服务增加 `/admin/` 管理网页和 HR 对象发现工具。未配置达梦时，可以单独运行时间 App。
+配置以下环境变量后，使用 `/admin/` 发布对象和配置角色、联查关系与统计指标。Agent 通过 `hr_list_datasets` 和 `hr_describe_dataset` 了解可用数据，用 `hr_query` 查询，用 `hr_visualize_query` 打开结果 App，或把 `queryRef` 交给 `hr_export_query` 并轮询导出状态。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -48,8 +48,14 @@ API_KEYS=local-example-key corepack pnpm start
 
 ```sh
 docker build -t hr-mcp-admin .
-docker run --rm -p 127.0.0.1:3000:3000 --env-file ./hr-mcp-admin.env \
+docker run --rm -p 127.0.0.1:3000:3000 --env-file ./.env.hr-admin \
   -v hr-mcp-admin-data:/app/data hr-mcp-admin
 ```
 
 旧版达梦实例若在 Node 24 报 `[6071] 消息加密失败` 且 OpenSSL 报算法不受支持，可在该服务的环境文件中按需设置 `NODE_OPTIONS=--openssl-legacy-provider`。本项目的测试实例需要此设置。
+
+## 本机达梦 8 集成测试
+
+运行 `bash scripts/test-dm8-local.sh`。脚本使用本机已有的达梦镜像启动一次性容器，创建测试 Schema 和只读账号，运行真实达梦端到端测试，最后清理测试容器。可用 `HR_TEST_DM_IMAGE` 选择另一个本机镜像。镜像默认是 `dm8:dm8_20250206_rev257733_x86_rh6_64`。
+
+真实环境中的网关登记、宿主打开 App 和下载请求的身份透传单独联调。

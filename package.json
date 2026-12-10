@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "vite build app --config vite.config.ts && tsc -p tsconfig.build.json",
+    "build": "vite build app --config vite.config.ts && vite build app/query --config vite.config.ts --outDir ../../dist/query-app && tsc -p tsconfig.build.json",
     "typecheck": "tsc",
     "test": "corepack pnpm build && node --test",
     "start": "node dist/server/main.js"

@@ -7,12 +7,14 @@ import { authenticatedEmployeeId, createAuthentication } from "./auth.js";
 import { createTimeServer, TIME_APP_URI } from "./time-app.js";
 import { createAdminRouter, type AdminCredentials } from "./hr/admin.js";
 import { configureHr, type ExportFileConfiguration } from "./hr/config.js";
+import { registerAssistanceTools } from "./hr/assistance.js";
 import { registerDiscoveryTools } from "./hr/discovery.js";
 import { createExportService, EXPORT_DOWNLOAD_ROUTE } from "./hr/export-service.js";
 import { createExportDownloadHandler, registerExportTools } from "./hr/export-tools.js";
 import { QueryService } from "./hr/query-service.js";
 import { registerQueryTool } from "./hr/query-tool.js";
 import type { HrService } from "./hr/service.js";
+import { QUERY_APP_URI, registerVisualization } from "./hr/visualization.js";
 
 export async function createHttpApplication(options: {
   apiKeys: readonly string[];
@@ -33,6 +35,7 @@ export async function createHttpApplication(options: {
   const html = await readFile(new URL("../app/index.html", import.meta.url), "utf8");
   const app = createMcpExpressApp({ host });
   const { hr, admin, exportFiles } = options;
+  const resultsHtml = hr && await readFile(new URL("../query-app/index.html", import.meta.url), "utf8");
   const queries = hr && new QueryService(hr);
   const exportService = hr && queries && exportFiles
     ? createExportService({ ...exportFiles, queries, database: hr.database })
@@ -42,15 +45,23 @@ export async function createHttpApplication(options: {
     ({ authInfo }) => {
       const employeeId = authenticatedEmployeeId(authInfo);
       const server = createTimeServer({ employeeId, html, timeZone });
-      if (hr) registerDiscoveryTools(server, hr, employeeId);
+      if (hr) {
+        registerDiscoveryTools(server, hr, employeeId);
+        registerAssistanceTools(server, hr, employeeId);
+      }
       if (queries) registerQueryTool(server, queries, employeeId);
+      if (queries && resultsHtml) registerVisualization(server, queries, resultsHtml, employeeId);
       if (exportService) registerExportTools(server, exportService, employeeId);
       return server;
     },
     { legacy: "stateless" },
   ));
 
-  const authentication = { apiKeys: options.apiKeys, publicAppUri: TIME_APP_URI, introspectUrl };
+  const authentication = {
+    apiKeys: options.apiKeys,
+    publicAppUris: hr ? [TIME_APP_URI, QUERY_APP_URI] : [TIME_APP_URI],
+    introspectUrl,
+  };
   if (exportService) {
     app.get(
       EXPORT_DOWNLOAD_ROUTE,

@@ -105,7 +105,7 @@ test("Excel 导出工具通过 MCP 创建任务，下载重新检查工号、权
   const app = createMcpExpressApp({ host: "127.0.0.1" });
   const auth = {
     apiKeys: [apiKey],
-    publicAppUri: "ui://hr-mcp-admin/demo/time/app.html",
+    publicAppUris: ["ui://hr-mcp-admin/demo/time/app.html"],
     introspectUrl: new URL(`http://127.0.0.1:${introspection.address().port}`),
   };
   const mcp = toNodeHandler(createMcpHandler(({ authInfo }) => {
