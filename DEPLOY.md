@@ -4,8 +4,8 @@
 - 镜像：`hr-mcp-admin:0.1.0`（同时带 `hr-mcp-admin:latest`）
 - 平台：`linux/amd64`
 - 镜像归档：`hr-mcp-admin-0.1.0-image.tar.gz`
-- 归档 SHA256：`d581ff957602d5a63768f03b52aada6bb7b890fe0ceb671f68410202785fa5da`
-- 归档大小：145,813,585 字节（约 139 MiB）
+- 归档 SHA256：`5bc21ad50b698b0093f2146f9720456cd1923d90cd4f0fe502303189b6923e30`
+- 归档大小：88,270,650 字节（约 84 MiB）
 
 服务通过 MCP 提供 HR 名册查询、联查统计、结果 App 和 Excel 导出。未配置达梦相关变量时只启动时间工具；配置完整后启用 HR 功能和管理网页。
 
@@ -18,7 +18,7 @@
 | `DEPLOY.md` | 本说明 |
 | `hr-mcp-admin-0.1.0-image.tar.gz` | Docker 镜像归档 |
 
-分卷文件名为 `hr-mcp-admin-0.1.0-bundle.tar.001` 至 `.004`，单卷不超过 39,000,000 字节。各卷和完整包的 SHA256 见包外的 `SHA256SUMS.parts` 与 `SHA256SUMS.bundle`。
+分卷文件名为 `hr-mcp-admin-0.1.0-bundle.tar.001` 至 `.003`，单卷不超过 39,000,000 字节。各卷和完整包的 SHA256 见包外的 `SHA256SUMS.parts` 与 `SHA256SUMS.bundle`。
 
 ## 2. 恢复分卷并导入镜像
 
@@ -45,7 +45,7 @@ docker images hr-mcp-admin
 ### Windows
 
 ```bat
-copy /b hr-mcp-admin-0.1.0-bundle.tar.001+hr-mcp-admin-0.1.0-bundle.tar.002+hr-mcp-admin-0.1.0-bundle.tar.003+hr-mcp-admin-0.1.0-bundle.tar.004 hr-mcp-admin-0.1.0-bundle.tar
+copy /b hr-mcp-admin-0.1.0-bundle.tar.001+hr-mcp-admin-0.1.0-bundle.tar.002+hr-mcp-admin-0.1.0-bundle.tar.003 hr-mcp-admin-0.1.0-bundle.tar
 tar -xf hr-mcp-admin-0.1.0-bundle.tar
 docker load -i hr-mcp-admin-0.1.0-image.tar.gz
 ```
@@ -268,4 +268,4 @@ Node 24 对内置 `node:sqlite` 的实验性提示，不影响使用。
 
 - 名册查询、联查统计、结果 App、Excel 导出和管理网页已完成本地与真实达梦 8 验收。
 - 真实目标环境的联调（真实查询计划、网关身份透传、宿主打开 App、Agent 带凭证下载、目标环境 Docker 持久化卷）仍需在授权环境完成。
-- 镜像解压后约 701 MB（含基础 Node 镜像），归档压缩后 145,813,585 字节。
+- 镜像解压后约 701 MB（含基础 Node 镜像），归档压缩后 88,270,650 字节。
