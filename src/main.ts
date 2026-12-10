@@ -8,6 +8,8 @@ import { createTimeServer, TIME_APP_URI } from "./time-app.js";
 import { createAdminRouter, type AdminCredentials } from "./hr/admin.js";
 import { configureHr } from "./hr/config.js";
 import { registerDiscoveryTools } from "./hr/discovery.js";
+import { QueryService } from "./hr/query-service.js";
+import { registerQueryTool } from "./hr/query-tool.js";
 import type { HrService } from "./hr/service.js";
 
 export async function createHttpApplication(options: {
@@ -28,12 +30,14 @@ export async function createHttpApplication(options: {
   const html = await readFile(new URL("../app/index.html", import.meta.url), "utf8");
   const app = createMcpExpressApp({ host });
   const { hr, admin } = options;
+  const queries = hr && new QueryService(hr);
   if (hr && admin) app.use("/admin", createAdminRouter(hr, admin));
   const handler = toNodeHandler(createMcpHandler(
     ({ authInfo }) => {
       const employeeId = authenticatedEmployeeId(authInfo);
       const server = createTimeServer({ employeeId, html, timeZone });
       if (hr) registerDiscoveryTools(server, hr, employeeId);
+      if (queries) registerQueryTool(server, queries, employeeId);
       return server;
     },
     { legacy: "stateless" },
