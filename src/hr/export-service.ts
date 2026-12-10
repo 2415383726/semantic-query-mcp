@@ -87,6 +87,7 @@ export class ExportService<Query> {
   readonly #now: () => number;
   readonly #maintenance: NodeJS.Timeout;
   #active?: Promise<void>;
+  #scheduleRequested = false;
   #closed = false;
 
   constructor(options: ExportOptions<Query>) {
@@ -195,11 +196,21 @@ export class ExportService<Query> {
   }
 
   #schedule(): void {
-    if (this.#closed || this.#active) return;
+    if (this.#closed) return;
+    if (this.#active) {
+      this.#scheduleRequested = true;
+      return;
+    }
     this.#active = new Promise<void>((ready) => setImmediate(ready))
       .then(() => this.#runQueue())
       .catch(() => console.error("Excel export queue maintenance failed"))
-      .finally(() => { this.#active = undefined; });
+      .finally(() => {
+        this.#active = undefined;
+        if (this.#scheduleRequested) {
+          this.#scheduleRequested = false;
+          this.#schedule();
+        }
+      });
   }
 
   async #runQueue(): Promise<void> {
@@ -239,8 +250,12 @@ export class ExportService<Query> {
     const finalPath = this.#path(exportId, attempt);
     const partPath = finalPath + ".part";
     const renew = setInterval(() => {
-      this.#state.prepare("UPDATE hr_export SET leaseUntil=? WHERE exportId=? AND attempt=?")
-        .run(this.#now() + LEASE_MS, exportId, attempt);
+      try {
+        this.#state.prepare("UPDATE hr_export SET leaseUntil=? WHERE exportId=? AND attempt=?")
+          .run(this.#now() + LEASE_MS, exportId, attempt);
+      } catch {
+        console.error("Excel export lease renewal failed");
+      }
     }, MAINTENANCE_MS);
     renew.unref();
     try {

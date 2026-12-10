@@ -46,7 +46,9 @@ function xmlText(value: string): string {
 function textValue(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
   if (Buffer.isBuffer(value)) return value.toString("base64");
-  if (typeof value === "object") return JSON.stringify(value) ?? "";
+  if (typeof value === "object") {
+    throw new ExportContentError("结果包含 Excel 导出不支持的数据类型，请减少导出字段。");
+  }
   return String(value);
 }
 
