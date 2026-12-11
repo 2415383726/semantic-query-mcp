@@ -4,8 +4,8 @@
 - 镜像：`hr-mcp-admin:0.1.0`（同时带 `hr-mcp-admin:latest`）
 - 平台：`linux/amd64`
 - 镜像归档：`hr-mcp-admin-0.1.0-image.tar.gz`
-- 归档 SHA256：`5bc21ad50b698b0093f2146f9720456cd1923d90cd4f0fe502303189b6923e30`
-- 归档大小：88,270,650 字节（约 84 MiB）
+- 归档 SHA256：`dc565ccba3b3eda1e0ad22cd39c91bf779b8ee296ee902844de3684546ef66c8`
+- 归档大小：88,262,165 字节（约 84 MiB）
 
 服务通过 MCP 提供 HR 名册查询、联查统计、结果 App 和 Excel 导出。未配置达梦相关变量时只启动时间工具；配置完整后启用 HR 功能和管理网页。
 
@@ -115,6 +115,7 @@ docker run -d --name hr-mcp-admin \
 - **必须挂载 `/app/data`**：发布配置、角色授权、导出任务和文件都在这里；重建容器不会丢。
 - 镜像以 UID 1000 运行。使用宿主机目录绑定挂载时，目录需允许 UID 1000 写入。
 - `HR_PUBLIC_BASE_URL` 必须是 Agent/用户实际可访问的地址，否则 Excel 下载链接不可用。
+- 下载链接在生成后 15 分钟内有效，期间无需 API Key 或网关令牌；链接本身即访问凭证，请勿转发。
 - 达梦在宿主机上时，Linux 容器内的 `127.0.0.1` 不是宿主机，使用 `--add-host=host.docker.internal:host-gateway` 并把 `DM_HOST` 写为 `host.docker.internal`，或使用 `--network host`。
 - 只要配置了任意 HR 变量，服务启动时会校验全部必填项并执行 `SELECT 1 FROM DUAL`；达梦不可达或配置缺失会直接退出。
 
@@ -247,7 +248,7 @@ docker run -d --name hr-mcp-admin \
 在环境文件中加入 `NODE_OPTIONS=--openssl-legacy-provider`。
 
 **Excel 下载链接打不开**
-`HR_PUBLIC_BASE_URL` 必须是调用方可达的地址，且包含正确的协议、主机和端口。
+链接在生成后 15 分钟内有效，过期后需重新导出。`HR_PUBLIC_BASE_URL` 必须是下载方可达的地址，且包含正确的协议、主机和端口。链接本身即访问凭证，请勿转发。
 
 **MCP 能看到对象但查不到业务数据**
 确认该工号在 `MCP_HR_DATA_PERMISSION` 中有部门记录，且角色在管理页被授予了相应对象的字段。
@@ -268,4 +269,4 @@ Node 24 对内置 `node:sqlite` 的实验性提示，不影响使用。
 
 - 名册查询、联查统计、结果 App、Excel 导出和管理网页已完成本地与真实达梦 8 验收。
 - 真实目标环境的联调（真实查询计划、网关身份透传、宿主打开 App、Agent 带凭证下载、目标环境 Docker 持久化卷）仍需在授权环境完成。
-- 镜像解压后约 701 MB（含基础 Node 镜像），归档压缩后 88,270,650 字节。
+- 镜像归档 88,262,165 字节（约 84 MiB）。

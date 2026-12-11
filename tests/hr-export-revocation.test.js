@@ -67,7 +67,7 @@ async function waitCompleted(service, exportId) {
   assert.fail("导出任务未在时限内完成");
 }
 
-test("撤销主表同名字段后，已生成导出的旧链接返回 403", async (t) => {
+test("撤销主表同名字段后，状态读取返回 403，下载链接在过期前仍可交付", async (t) => {
   const { access, database, primary, joined } = fixture();
   const queries = new QueryService({ access: async () => access, database });
   const query = {
@@ -93,7 +93,7 @@ test("撤销主表同名字段后，已生成导出的旧链接返回 403", asyn
   const job = service.enqueue(EMPLOYEE, reference.queryRef);
   const completed = await waitCompleted(service, job.exportId);
   assert.equal(completed.rows, 1);
-  assert.ok((await service.downloadPath(EMPLOYEE, job.exportId)).endsWith(".xlsx"));
+  assert.ok((await service.downloadPath(job.exportId)).endsWith(".xlsx"));
 
   // 主表 NAME 撤权，联查表仍有同名字段；不固定来源时旧实现会回退到联查表并通过校验。
   primary.fields = primary.fields.filter(({ id }) => id !== NAME);
@@ -101,5 +101,5 @@ test("撤销主表同名字段后，已生成导出的旧链接返回 403", asyn
   const fallback = await queries.prepare(EMPLOYEE, query);
   assert.deepEqual(fallback.query.pinnedFields.NAME, { dataset: JOINED, field: NAME });
   await assert.rejects(service.status(EMPLOYEE, job.exportId), (error) => error.status === 403);
-  await assert.rejects(service.downloadPath(EMPLOYEE, job.exportId), (error) => error.status === 403);
+  assert.ok((await service.downloadPath(job.exportId)).endsWith(".xlsx"));
 });

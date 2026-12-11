@@ -63,11 +63,7 @@ export async function createHttpApplication(options: {
     introspectUrl,
   };
   if (exportService) {
-    app.get(
-      EXPORT_DOWNLOAD_ROUTE,
-      createAuthentication({ ...authentication, mode: "download" }),
-      createExportDownloadHandler(exportService),
-    );
+    app.get(EXPORT_DOWNLOAD_ROUTE, createExportDownloadHandler(exportService));
   }
   app.all("/mcp", createAuthentication(authentication), async (request, response) => {
     await handler(request, response, request.body);

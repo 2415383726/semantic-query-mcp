@@ -266,11 +266,7 @@ test("达梦 8 端到端验证授权查询、联查统计、可视化和文件�
   assert.equal(exported.status, "completed", JSON.stringify(exported));
   assert.equal(exported.rows, 2);
   const download = new URL(new URL(exported.downloadUrl).pathname, origin);
-  const fetchFile = (employeeId) => fetch(download, {
-    headers: { "x-api-key": apiKey, "x-employee-id": employeeId },
-  });
-  assert.equal((await fetchFile("0002")).status, 404);
-  const file = await fetchFile("0001");
+  const file = await fetch(download);
   assert.equal(file.status, 200);
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
@@ -282,7 +278,9 @@ test("达梦 8 端到端验证授权查询、联查统计、可视化和文件�
   });
   assert.deepEqual(Object.fromEntries(excelGroups), { "正式": 2, "合同": 1 });
   await admin("/roles/base/grants", "PUT", { grants: [] });
-  assert.equal((await fetchFile("0001")).status, 403);
+  const stillDownloadable = await fetch(download);
+  assert.equal(stillDownloadable.status, 200);
+  await stillDownloadable.arrayBuffer();
 });
 
 test("达梦 8 大导出与并发查询", {

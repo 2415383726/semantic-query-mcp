@@ -1,7 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { RequestHandler } from "express";
 import { z } from "zod/v4";
-import { authenticatedEmployeeId } from "../auth.js";
 import { ExportAccessError } from "./export-service.js";
 import type { ExportService, ExportStatus } from "./export-service.js";
 import { toolFailure } from "./tool-response.js";
@@ -35,7 +34,7 @@ export function registerExportTools(server: McpServer, exports: ExportTools, emp
     "hr_get_export_status",
     {
       title: "查询 Excel 导出状态",
-      description: "按导出 ID 查看状态。完成后使用 downloadUrl，并按当前工号携带有效 API Key 或网关令牌下载。",
+      description: "按导出 ID 查看状态。完成后使用 downloadUrl 下载；链接在有效期内无需额外凭证。",
       inputSchema: z.object({ exportId: exportIdSchema }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -60,11 +59,6 @@ export function registerExportTools(server: McpServer, exports: ExportTools, emp
 export function createExportDownloadHandler(exports: ExportTools): RequestHandler {
   return async (request, response) => {
     response.setHeader("Cache-Control", "private, no-store");
-    const employeeId = authenticatedEmployeeId(request.auth);
-    if (!employeeId) {
-      response.status(401).json({ error: "需要已认证的工号。" });
-      return;
-    }
 
     const exportId = exportIdSchema.safeParse(request.params.exportId);
     if (!exportId.success) {
@@ -73,7 +67,7 @@ export function createExportDownloadHandler(exports: ExportTools): RequestHandle
     }
 
     try {
-      const file = await exports.downloadPath(employeeId, exportId.data);
+      const file = await exports.downloadPath(exportId.data);
       response.download(file, "HR-查询结果.xlsx", { cacheControl: false, lastModified: false }, (error) => {
         if (!error) return;
         if (response.headersSent) response.destroy(error);

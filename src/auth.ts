@@ -25,9 +25,8 @@ export function createAuthentication(options: {
   apiKeys: readonly string[];
   publicAppUris: readonly string[];
   introspectUrl?: URL;
-  mode?: "mcp" | "download";
 }): RequestHandler {
-  const { apiKeys, publicAppUris, introspectUrl, mode = "mcp" } = options;
+  const { apiKeys, publicAppUris, introspectUrl } = options;
   const keyDigests = apiKeys.filter((key) => key.trim() !== "").map(keyDigest);
 
   return async (request, response, next) => {
@@ -58,7 +57,7 @@ export function createAuthentication(options: {
       };
     } | undefined;
     const method = body?.method;
-    if (mode === "mcp" && (
+    if (
       request.method === "GET" ||
       request.method === "DELETE" ||
       method === "initialize" ||
@@ -67,17 +66,15 @@ export function createAuthentication(options: {
       method === "ping" ||
       (typeof method === "string" && method.startsWith("notifications/")) ||
       (method === "resources/read" && typeof body?.params?.uri === "string" && publicAppUris.includes(body.params.uri))
-    )) {
+    ) {
       next();
       return;
     }
 
-    if (introspectUrl !== undefined && (mode === "download" || method === "tools/call")) {
+    if (introspectUrl !== undefined && method === "tools/call") {
       const tokenHeader = request.headers.token;
       const forwarded = body?.params?.arguments?.__forwardHeaders;
-      const authorization = mode === "download"
-        ? request.headers.authorization
-        : forwarded?.Authorization ?? forwarded?.authorization;
+      const authorization = forwarded?.Authorization ?? forwarded?.authorization;
       const forwardedToken = typeof authorization === "string"
         ? /^Bearer\s+(\S+)$/iu.exec(authorization.trim())?.[1]
         : undefined;

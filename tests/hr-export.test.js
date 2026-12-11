@@ -80,7 +80,7 @@ async function waitForStatus(service, exportId, expected) {
   assert.fail(`Export did not reach ${expected}`);
 }
 
-test("Excel 导出工具通过 MCP 创建任务，下载重新检查工号、权限和过期时间", async (t) => {
+test("Excel 导出工具通过 MCP 创建任务，下载链接无需凭证且过期后失效", async (t) => {
   let release;
   const permission = new Promise((resolve) => { release = resolve; });
   t.after(release);
@@ -114,7 +114,7 @@ test("Excel 导出工具通过 MCP 创建任务，下载重新检查工号、权
     return server;
   }, { legacy: "stateless" }));
   app.post("/mcp", createAuthentication(auth), async (request, response) => mcp(request, response, request.body));
-  app.get(EXPORT_DOWNLOAD_ROUTE, createAuthentication({ ...auth, mode: "download" }), createExportDownloadHandler(service));
+  app.get(EXPORT_DOWNLOAD_ROUTE, createExportDownloadHandler(service));
   const listener = app.listen(0, "127.0.0.1");
   await once(listener, "listening");
   t.after(() => new Promise((resolve) => listener.close(resolve)));
@@ -146,12 +146,16 @@ test("Excel 导出工具通过 MCP 创建任务，下载重新检查工号、权
   assert.equal(result.rows, 2);
   assert.equal(result.downloadUrl, `https://example.test/mcp-admin/exports/${queued.exportId}`);
   const download = origin + "/exports/" + queued.exportId;
-  const get = (headers = {}) => fetch(download, { headers });
+  const statusOf = async (headers = {}) => {
+    const response = await fetch(download, { headers });
+    await response.arrayBuffer();
+    return response.status;
+  };
 
-  assert.equal((await get()).status, 401);
-  assert.equal((await get({ authorization: "Bearer invalid" })).status, 401);
-  assert.equal((await get(headersFor("0002"))).status, 404);
-  const file = await get({ authorization: "Bearer gateway-user" });
+  assert.equal(await statusOf(), 200);
+  assert.equal(await statusOf({ authorization: "Bearer invalid" }), 200);
+  assert.equal(await statusOf(headersFor("0002")), 200);
+  const file = await fetch(download);
   assert.equal(file.status, 200);
   assert.equal(file.headers.get("cache-control"), "private, no-store");
   assert.match(file.headers.get("content-disposition"), /^attachment;/u);
@@ -163,16 +167,13 @@ test("Excel 导出工具通过 MCP 创建任务，下载重新检查工号、权
   assert.equal(sheet.getCell("B3").value, "王 & 李");
 
   state.departmentIds = ["010"];
-  assert.equal((await get(headersFor())).status, 403);
+  assert.equal(await statusOf(), 200);
   assert.equal((await call("hr_get_export_status", { exportId: queued.exportId })).isError, true);
   state.departmentIds = ["010", "011", "012"];
-  const permitted = await get(headersFor());
-  assert.equal(permitted.status, 200);
-  await permitted.arrayBuffer();
   state.signature = "[DIFFERENT_RELATION_SCOPE]";
-  assert.equal((await get(headersFor())).status, 403);
+  assert.equal(await statusOf(), 200);
   state.now += 16 * 60_000;
-  assert.equal((await get(headersFor())).status, 404);
+  assert.equal(await statusOf(), 404);
 });
 
 test("流式写出 200,000 行并拒绝 200,001 行，任务依次运行且清理临时文件", async (t) => {
@@ -203,7 +204,7 @@ test("流式写出 200,000 行并拒绝 200,001 行，任务依次运行且清�
   assert.match(failed.message, /200,000 行/u);
   assert.equal(maxActive, 1);
   assert.equal(active, 0);
-  const filePath = await service.downloadPath(employeeId, first.exportId);
+  const filePath = await service.downloadPath(first.exportId);
   assert.equal((await readdir(join(stateDir, "export-files"))).length, 1);
   const reader = new ExcelJS.stream.xlsx.WorkbookReader(filePath, { worksheets: "emit" });
   let count = 0;

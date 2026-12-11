@@ -44,7 +44,7 @@ API_KEYS=local-example-key corepack pnpm start
 | `HR_STATE_DIR` | SQLite 和临时导出文件目录，Docker 镜像默认 `/app/data` |
 | `HR_PUBLIC_BASE_URL` | Agent 可访问的服务基址，例如 `http://127.0.0.1:3000`，用于生成下载链接 |
 
-构建和运行镜像时，在私有环境文件中设置凭据、连接参数和下载基址。将状态目录挂载到 Docker 卷，重建容器后仍保留发布、角色授权和导出任务。下载时携带创建任务的工号及有效 API Key，或通过 `token` 请求头或 `Authorization: Bearer …` 传递有效的网关用户令牌。
+构建和运行镜像时，在私有环境文件中设置凭据、连接参数和下载基址。将状态目录挂载到 Docker 卷，重建容器后仍保留发布、角色授权和导出任务。下载链接在生成后 15 分钟内有效，期间无需额外凭证；链接本身即访问凭证，请勿转发。
 
 ```sh
 docker build -t hr-mcp-admin .
@@ -58,4 +58,4 @@ docker run --rm -p 127.0.0.1:3000:3000 --env-file ./.env.hr-admin \
 
 运行 `bash scripts/test-dm8-local.sh`。脚本使用本机已有的达梦镜像启动一次性容器，创建测试 Schema 和只读账号，运行真实达梦端到端测试，最后清理测试容器。可用 `HR_TEST_DM_IMAGE` 选择另一个本机镜像。镜像默认是 `dm8:dm8_20250206_rev257733_x86_rh6_64`。
 
-真实环境中的网关登记、宿主打开 App 和下载请求的身份透传单独联调。
+真实环境中的网关登记、宿主打开 App 和下载链接的可达性单独联调。

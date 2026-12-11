@@ -150,11 +150,12 @@ export class ExportService<Query> {
     };
   }
 
-  async downloadPath(employeeId: string, exportId: string): Promise<string> {
-    const job = this.#get(employeeId, exportId);
-    if (job.status !== "completed") throw notFound();
-    await this.#authorizeCompleted(job);
-    return this.#path(job.exportId, job.attempt!);
+  async downloadPath(exportId: string): Promise<string> {
+    const job = this.#getByExportId(exportId);
+    if (job.status !== "completed" || !job.attempt) throw notFound();
+    const file = this.#path(job.exportId, job.attempt);
+    if (!existsSync(file)) throw notFound();
+    return file;
   }
 
   async close(): Promise<void> {
@@ -168,6 +169,13 @@ export class ExportService<Query> {
   #get(employeeId: string, exportId: string): ExportJob {
     const job = this.#state.prepare("SELECT * FROM hr_export WHERE exportId=? AND employeeId=?")
       .get(exportId, employeeId) as unknown as ExportJob | undefined;
+    if (!job || (job.expiresAt !== null && job.expiresAt <= this.#now())) throw notFound();
+    return job;
+  }
+
+  #getByExportId(exportId: string): ExportJob {
+    const job = this.#state.prepare("SELECT * FROM hr_export WHERE exportId=?")
+      .get(exportId) as unknown as ExportJob | undefined;
     if (!job || (job.expiresAt !== null && job.expiresAt <= this.#now())) throw notFound();
     return job;
   }
