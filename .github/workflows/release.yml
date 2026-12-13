@@ -1,0 +1,173 @@
+name: Release Docker & GitHub Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  verify:
+    name: Typecheck & Test Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build & Test
+        run: pnpm test
+
+  release:
+    name: Build, Push GHCR & Publish Release
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: vars
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          IMAGE_LOWER="$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          tags: |
+            type=raw,value=${{ steps.vars.outputs.version }}
+            type=raw,value=${{ steps.vars.outputs.tag }}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build & Push Docker image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build local image for smoke test & offline archive
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: semantic-query-mcp:${{ steps.vars.outputs.version }}
+          cache-from: type=gha
+
+      - name: Smoke test release image
+        run: |
+          docker run -d --name release-smoke -p 127.0.0.1:3000:3000 -e API_KEYS=release-smoke-key semantic-query-mcp:${{ steps.vars.outputs.version }}
+          trap 'docker logs release-smoke || true; docker rm -f release-smoke || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS -X POST http://127.0.0.1:3000/mcp \
+              -H 'content-type: application/json' \
+              -H 'accept: application/json, text/event-stream' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"1"}}}' \
+              | grep -q 'hr-mcp-admin'; then
+              echo "Release image smoke test succeeded."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Release image smoke test failed."
+          exit 1
+
+      - name: Export offline Docker archive & checksums
+        run: |
+          mkdir -p dist-release
+          ARCHIVE="semantic-query-mcp-${{ steps.vars.outputs.tag }}-linux-amd64.tar.gz"
+          docker save "semantic-query-mcp:${{ steps.vars.outputs.version }}" | gzip -9 > "dist-release/${ARCHIVE}"
+          (cd dist-release && sha256sum "${ARCHIVE}" > SHA256SUMS.txt)
+          ls -lh dist-release/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.vars.outputs.tag }}"
+          VERSION="${{ steps.vars.outputs.version }}"
+          IMAGE="${{ steps.vars.outputs.image }}"
+          ARCHIVE="semantic-query-mcp-${TAG}-linux-amd64.tar.gz"
+          cat > release-notes.md <<EOF
+          ## Docker 镜像（GHCR）
+
+          \`\`\`bash
+          docker pull ${IMAGE}:${VERSION}
+          # 或拉取最新版
+          docker pull ${IMAGE}:latest
+          \`\`\`
+
+          ## 离线镜像归档（内网环境）
+
+          下载本页附件中的 \`${ARCHIVE}\` 与 \`SHA256SUMS.txt\`：
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          docker load -i ${ARCHIVE}
+          \`\`\`
+
+          详细环境变量与达梦权限视图配置见 [DEPLOY.md](https://github.com/${{ github.repository }}/blob/${TAG}/DEPLOY.md)。
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "dist-release/${ARCHIVE}" dist-release/SHA256SUMS.txt --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" \
+              "dist-release/${ARCHIVE}" \
+              dist-release/SHA256SUMS.txt \
+              --title "Semantic Query MCP ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes
+          fi

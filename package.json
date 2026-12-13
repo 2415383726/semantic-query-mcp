@@ -1,6 +1,28 @@
 {
   "name": "hr-mcp-admin",
   "version": "0.2.0",
+  "description": "Semantic-catalog-driven governed SQL query MCP server and Web Admin Console with RBAC/RLS, controlled joins, metrics, MCP App charts, and async Excel export.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/2415383726/semantic-query-mcp.git"
+  },
+  "homepage": "https://github.com/2415383726/semantic-query-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/2415383726/semantic-query-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "semantic-layer",
+    "bi",
+    "sql",
+    "dameng",
+    "dm8",
+    "rbac",
+    "excel-export",
+    "mcp-apps"
+  ],
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.18.0",

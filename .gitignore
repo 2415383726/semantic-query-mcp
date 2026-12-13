@@ -1,7 +1,35 @@
+# Dependencies
 node_modules/
+
+# Build outputs
 dist/
+*.tsbuildinfo
+
+# Environment & local secrets
 .env
 .env.*
+!.env.example
 
+# Runtime state, SQLite databases & generated exports
 data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Release bundles, backups & archives
 release/
+hr-backup.*/
+*.tar
+*.tar.gz
+
+# Logs & test coverage
+*.log
+npm-debug.log*
+pnpm-debug.log*
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
