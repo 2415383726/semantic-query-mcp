@@ -9,5 +9,6 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "app/**/*.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "app/**/*.ts", "vite.config.ts"],
+  "exclude": ["app/admin/**"]
 }

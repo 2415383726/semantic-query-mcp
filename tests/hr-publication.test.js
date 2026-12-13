@@ -110,10 +110,18 @@ test("管理网页发布字段和角色授权后，MCP 按当前工号渐进发�
 
   const page = await fetch(base + "/admin/");
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /管理员登录/u);
-  const clientScript = await fetch(base + "/admin/admin.js");
+  assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'self'/u);
+  const pageHtml = await page.text();
+  assert.match(pageHtml, /HR 查询管理/u);
+  const scriptSrc = pageHtml.match(/src="(\/admin\/assets\/[^"]+\.js)"/u)?.[1];
+  const styleHref = pageHtml.match(/href="(\/admin\/assets\/[^"]+\.css)"/u)?.[1];
+  assert.ok(scriptSrc, "admin index.html should reference a built JS bundle");
+  assert.ok(styleHref, "admin index.html should reference a built CSS bundle");
+  const clientScript = await fetch(base + scriptSrc);
   assert.equal(clientScript.status, 200);
-  assert.match(await clientScript.text(), /displayGrants/u);
+  assert.match(await clientScript.text(), /管理员登录/u);
+  const clientStyle = await fetch(base + styleHref);
+  assert.equal(clientStyle.status, 200);
 
   assert.equal((await admin(base, "datasets")).status, 401);
   const deniedLogin = await admin(base, "session", { method: "POST", body: { ...credentials, password: "wrong" } });
