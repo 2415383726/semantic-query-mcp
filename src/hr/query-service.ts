@@ -1,10 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { compileQuery, QueryError } from "./query-compiler.js";
 import type { PreparedQuery, QueryColumn, QueryPlan } from "./query-compiler.js";
 import type { DbRow } from "./database.js";
 import { queryInputSchema, querySchema } from "./query-schema.js";
 import type { QueryInput, QuerySpec } from "./query-schema.js";
-import type { HrService } from "./service.js";
+import { resolveIntent } from "./intent.js";
+import type { DatabaseSync } from "node:sqlite";
+import type { HrAccess, HrService } from "./service.js";
 
 const TTL_MS = 30 * 60_000;
 const MAX_STORED_REFERENCES = 2_000;
@@ -23,8 +25,22 @@ interface Entry<T> {
 class References<T> {
   readonly #entries = new Map<string, Entry<T>>();
 
+  constructor(private kind: string, private db?: DatabaseSync) {
+    db?.exec(`CREATE TABLE IF NOT EXISTS hr_references (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, employee TEXT NOT NULL, expires INTEGER NOT NULL, payload TEXT NOT NULL
+    ); CREATE INDEX IF NOT EXISTS hr_reference_expiry ON hr_references(kind, expires);`);
+  }
+
   put(employeeId: string, value: T): string {
     const id = randomUUID();
+    if (this.db) {
+      this.db.prepare("DELETE FROM hr_references WHERE expires <= ?").run(Date.now());
+      this.db.prepare("INSERT INTO hr_references VALUES (?, ?, ?, ?, ?)").run(
+        id, this.kind, employeeId, Date.now() + TTL_MS, JSON.stringify(value));
+      this.db.prepare(`DELETE FROM hr_references WHERE id IN (SELECT id FROM hr_references
+        WHERE kind=? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(this.kind, MAX_STORED_REFERENCES);
+      return id;
+    }
     while (this.#entries.size >= MAX_STORED_REFERENCES) {
       const oldestKey = this.#entries.keys().next().value;
       if (oldestKey === undefined) break;
@@ -35,10 +51,15 @@ class References<T> {
   }
 
   require(employeeId: string, id: string): T {
+    if (this.db) {
+      const row = this.db.prepare("SELECT payload FROM hr_references WHERE id=? AND kind=? AND employee=? AND expires>?")
+        .get(id, this.kind, employeeId, Date.now());
+      if (row) return JSON.parse(String(row.payload)) as T;
+    }
     const entry = this.#entries.get(id);
     if (entry && entry.expiresAt <= Date.now()) this.#entries.delete(id);
     if (!entry || entry.expiresAt <= Date.now() || entry.employeeId !== employeeId) {
-      throw new QueryError("查询引用或游标无效，可能已过期。请重新执行查询。");
+      throw new QueryError("查询引用或游标无效，可能已过期。请重新执行查询。", "INVALID_REFERENCE");
     }
     return entry.value;
   }
@@ -58,6 +79,8 @@ export interface QueryResponse {
   truncated?: boolean;
   nextCursor?: string;
   warning?: string;
+  basis: QueryPlan["basis"];
+  recommendedDisplay: "table" | "line" | "bar";
 }
 
 function toJsonCell(value: unknown): JsonCell {
@@ -84,41 +107,70 @@ function previewPage(plan: Pick<QueryPlan, "columns" | "columnAliases">, rawRows
   return { rows, truncated: rawRows.length > rows.length };
 }
 
-export class QueryService {
-  readonly #references = new References<PreparedQuery>();
-  readonly #cursors = new References<Cursor>();
+export function recommendedDisplay(query: QuerySpec): QueryResponse["recommendedDisplay"] {
+  if (query.groupBy?.length !== 1 || query.aggregations?.length !== 1) return "table";
+  return query.groupBy[0]?.bucket ? "line" : "bar";
+}
 
-  constructor(readonly hr: HrService) {}
+export class QueryService {
+  readonly #references: References<PreparedQuery>;
+  readonly #cursors: References<Cursor>;
+
+  constructor(readonly hr: HrService) {
+    this.#references = new References("query", hr.catalog?.database);
+    this.#cursors = new References("cursor", hr.catalog?.database);
+  }
 
   resolve(employeeId: string, queryRef: string): PreparedQuery {
     return structuredClone(this.#references.require(employeeId, queryRef));
   }
 
   async prepare(employeeId: string, input: QuerySpec | PreparedQuery): Promise<QueryPlan> {
-    const prepared = "query" in input ? input : { query: input, pinnedFields: {} };
+    return this.compile(await this.hr.access(employeeId), "query" in input ? input : { query: input, pinnedFields: {} });
+  }
+
+  private compile(access: HrAccess, prepared: PreparedQuery) {
     const parsed = querySchema.safeParse(prepared.query);
     if (!parsed.success) throw new QueryError("查询条件格式不正确，请检查要查询的对象、字段与筛选条件。");
-    return compileQuery(parsed.data, await this.hr.access(employeeId), prepared.pinnedFields);
+    const plan = compileQuery(parsed.data, access, prepared.pinnedFields);
+    if (prepared.definitions && prepared.definitions !== plan.query.definitions) {
+      throw new QueryError("指标、对象或联查关系已变化，请重新查询。", "DEFINITION_CHANGED");
+    }
+    return plan;
   }
 
   async execute(employeeId: string, input: QueryInput): Promise<QueryResponse> {
     const parsed = queryInputSchema.safeParse(input);
     if (!parsed.success) throw new QueryError(parsed.error.issues[0]?.message ?? "查询参数格式不正确。");
+    input = parsed.data;
     const cursor = input.cursor ? this.#cursors.require(employeeId, input.cursor) : undefined;
-    const reference = input.queryRef ?? cursor?.queryRef;
-    const prepared = input.query
-      ? { query: input.query, pinnedFields: {} }
-      : reference ? this.resolve(employeeId, reference) : undefined;
-    if (!prepared) throw new QueryError("请提交有效的查询、查询引用或续页游标。");
-
-    const plan = await this.prepare(employeeId, prepared);
-    const scopeAndOrder = JSON.stringify([plan.sql, plan.departmentIds]);
+    let reference = input.queryRef ?? cursor?.queryRef;
+    const saved = reference && this.resolve(employeeId, reference);
+    const access = await this.hr.access(employeeId);
+    const prepared = saved || {
+      query: input.intent ? resolveIntent(input.intent, access) : input.query!, pinnedFields: {},
+    };
+    if (input.refine) {
+      const { addFilter, orderBy } = input.refine;
+      const q = prepared.query;
+      if (addFilter) {
+        if (!q.filter) q.filter = addFilter;
+        else if ("filters" in q.filter && q.filter.op === "and") q.filter.filters.push(addFilter);
+        else q.filter = { op: "and", filters: [q.filter, addFilter] };
+      }
+      if (orderBy) q.orderBy = orderBy;
+      reference = undefined;
+    }
+    const plan = this.compile(access, prepared);
+    const info = { columns: plan.columns, basis: plan.basis, recommendedDisplay: recommendedDisplay(plan.query.query),
+      warning: plan.warnings.join(" ") || undefined };
+    const scopeAndOrder = createHash("sha256").update(JSON.stringify([plan.sql, plan.departmentIds])).digest("hex");
     if (cursor && (!plan.stable || scopeAndOrder !== cursor.scopeAndOrder)) {
       throw new QueryError("部门权限或可用排序已变化，请从查询首页重新开始。");
     }
 
     if (input.validateOnly) {
-      return { queryRef: this.#references.put(employeeId, plan.query), columns: plan.columns };
+      return { queryRef: this.#references.put(employeeId, plan.query), ...info };
     }
 
     const pageSize = input.pageSize ?? cursor?.pageSize ?? DEFAULT_PAGE_SIZE;
@@ -129,13 +181,13 @@ export class QueryService {
     );
     const { rows, truncated } = previewPage(plan, rawRows, pageSize);
     const queryRef = reference ?? this.#references.put(employeeId, plan.query);
-    const result = { queryRef, columns: plan.columns, rows, truncated };
+    const result = { queryRef, ...info, rows, truncated };
     if (!truncated) return result;
     if (rows.length === 0) {
-      return { ...result, warning: "单条结果超出预览大小上限，请减少预览字段或导出 Excel。" };
+      return { ...result, warning: (info.warning ?? "") + "单条结果超出预览大小上限，请减少预览字段或导出 Excel。" };
     }
     if (!plan.stable) {
-      return { ...result, warning: "结果已截断，当前查询没有可用于稳定续页的排序。可缩小查询范围或导出 Excel。" };
+      return { ...result, warning: (info.warning ?? "") + "结果已截断，当前查询没有可用于稳定续页的排序。可缩小查询范围或导出 Excel。" };
     }
     return {
       ...result,

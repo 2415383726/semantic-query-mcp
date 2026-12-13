@@ -3,7 +3,15 @@ import type { PublishedMetric, PublishedRelation } from "./relations.js";
 
 export const DEPARTMENT_COLUMN = "DEPT_ID";
 
-export interface PublishedField {
+export interface BusinessMetadata {
+  aliases?: string[];
+}
+export interface FieldMetadata extends BusinessMetadata {
+  unit?: string;
+  businessType?: string;
+  valueLabels?: Record<string, string>;
+}
+export interface PublishedField extends FieldMetadata {
   id: string;
   name: string;
   label: string;
@@ -13,7 +21,9 @@ export interface PublishedField {
   filterValues: boolean;
 }
 
-export interface PublishedDataset {
+export interface PublishedDataset extends BusinessMetadata {
+  personField?: string;
+  grainType?: "person" | "record" | "reference";
   id: string;
   schema: string;
   name: string;

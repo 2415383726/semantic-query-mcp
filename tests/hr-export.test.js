@@ -233,3 +233,21 @@ test("共享对象导出不依赖部门清单，完成状态可跨实例重启�
   assert.equal(status.status, "completed");
   await assert.rejects(reopened.status("0002", job.exportId), { status: 404 });
 });
+
+test("同工号重试导出只生成一次，完成后仍校验当前部门权限", async (t) => {
+  let attempts = 0;
+  const { service, state } = await fixture(t, {
+    async *rows() {
+      attempts++;
+      yield { EMPLOYEE_CODE: "1" };
+    },
+  });
+  const first = service.enqueue(employeeId, queryRef, "request-1");
+  assert.equal(service.enqueue(employeeId, queryRef, "request-1").exportId, first.exportId);
+  await waitForStatus(service, first.exportId, "completed");
+  state.departmentIds = [];
+  const repeated = service.enqueue(employeeId, queryRef, "request-1");
+  assert.equal(repeated.exportId, first.exportId);
+  await assert.rejects(service.status(employeeId, repeated.exportId), { status: 403 });
+  assert.equal(attempts, 1);
+});

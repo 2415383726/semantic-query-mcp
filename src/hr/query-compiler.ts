@@ -3,9 +3,13 @@ import { qualifiedName, quoteIdentifier } from "./database.js";
 import type { DbRow, SqlValue } from "./database.js";
 import type { Filter, QuerySpec } from "./query-schema.js";
 import type { HrAccess } from "./service.js";
-import type { PublishedRelation } from "./relations.js";
+import { orient, relationKeys, type PublishedRelation } from "./relations.js";
 
-export class QueryError extends Error {}
+export class QueryError extends Error {
+  constructor(message: string, readonly code = "INVALID_QUERY", readonly details: Record<string, unknown> = {}) {
+    super(message);
+  }
+}
 
 type PublishedField = PublishedDataset["fields"][number];
 
@@ -23,6 +27,7 @@ export interface FieldSource {
 export interface PreparedQuery {
   query: QuerySpec;
   pinnedFields: Record<string, FieldSource>;
+  definitions?: string;
 }
 
 export interface ColumnPlan {
@@ -40,6 +45,8 @@ export interface QueryPlan {
   departmentIds: string[];
   hasDepartmentSources: boolean;
   authorizationSignature: string;
+  warnings: string[];
+  basis: Record<string, unknown>;
 }
 
 export function mapPlanRow(row: DbRow, plan: ColumnPlan): DbRow {
@@ -58,7 +65,13 @@ export function accessibleDataset(access: HrAccess, id: string): PublishedDatase
 
 export function accessibleField(dataset: PublishedDataset, id: string): PublishedField {
   const field = dataset.fields.find((entry) => entry.id === id);
-  if (!field) throw new QueryError("字段不存在或当前工号无访问权限。");
+  if (!field) {
+    const term = id.toLowerCase();
+    const choices = dataset.fields.filter(f => [f.id, f.label, ...f.aliases ?? []].some(name =>
+      name.toLowerCase().includes(term) || term.includes(name.toLowerCase()))).slice(0, 3).map(f => f.id);
+    throw new QueryError("字段不存在或当前工号无访问权限。请用 hr_describe_dataset 核对字段标识。" +
+      (choices.length ? "可见候选 " + JSON.stringify(choices) : ""), "NOT_RESOLVED", { choices });
+  }
   return field;
 }
 
@@ -127,10 +140,11 @@ interface Source {
 function querySources(query: QuerySpec, access: HrAccess & { relations?: PublishedRelation[] }): Source[] {
   const sources: Source[] = [{ dataset: accessibleDataset(access, query.dataset), alias: "S0" }];
   for (const selected of query.joins ?? []) {
-    const relation = access.relations?.find(({ id }) => id === selected.relation);
+    const registered = access.relations?.find(({ id }) => id === selected.relation);
+    const relation = registered && orient(registered, selected.reverse);
     const from = relation && sources.find(({ dataset }) => dataset.id === relation.fromDataset);
     if (!relation || !from || sources.some(({ dataset }) => dataset.id === relation.toDataset)) {
-      throw new QueryError("联查关系不可用。请按对象详情中可用的关系从主对象依次联查。");
+      throw new QueryError("联查关系不可用。请用 hr_describe_dataset 的 joinTo 查看路径，反向仅支持内联查。", "INVALID_JOIN");
     }
     sources.push({
       dataset: accessibleDataset(access, relation.toDataset),
@@ -143,7 +157,7 @@ function querySources(query: QuerySpec, access: HrAccess & { relations?: Publish
 
 function sourceField(source: Source, id: string) {
   const field = accessibleField(source.dataset, id);
-  return { field, sql: columnSql(source.alias, field.name) };
+  return { source, field, sql: columnSql(source.alias, field.name) };
 }
 
 function scopedSource(source: Source, departmentIds: string[], binds: SqlValue[]): string {
@@ -158,10 +172,44 @@ function sourceSql(sources: Source[], departmentIds: string[], binds: SqlValue[]
     const table = scopedSource(source, departmentIds, binds);
     if (!source.join) return table;
     const { relation, from } = source.join;
-    const left = sourceField(from, relation.fromField);
-    const right = sourceField(source, relation.toField);
-    return (relation.kind === "left" ? "LEFT JOIN " : "INNER JOIN ") + table + " ON " + left.sql + " = " + right.sql;
+    const match = relationKeys(relation).map(key =>
+      sourceField(from, key.fromField).sql + " = " + sourceField(source, key.toField).sql);
+    return (relation.kind === "left" ? "LEFT JOIN " : "INNER JOIN ") + table + " ON " + match.join(" AND ");
   }).join(" ");
+}
+
+// A source row can be duplicated by any outward "many" edge, including
+// a sibling branch or the reverse direction of a many-to-one join.
+function multiplies(sources: Source[], origin: Source): boolean {
+  const reached = new Set([origin]);
+  for (const current of reached) {
+    for (const child of sources) {
+      if (!child.join) continue;
+      const { relation, from } = child.join;
+      if (from !== current && child !== current) continue;
+      const next = current === from ? child : from;
+      if (reached.has(next)) continue;
+      if (relation.cardinality === "many-to-many" ||
+          relation.cardinality === (current === from ? "one-to-many" : "many-to-one")) return true;
+      reached.add(next);
+    }
+  }
+  return false;
+}
+
+export const numeric = /^(DEC|NUM|INT|BIGINT|SMALLINT|TINYINT|DOUBLE|FLOAT|REAL)/iu;
+
+export function validateValue(field: PublishedField, value: unknown) {
+  if (numeric.test(field.dataType) && !(typeof value === "number" ||
+    (typeof value === "string" && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu.test(value)))) {
+    throw new QueryError(field.label + " 需要数值。", "TYPE_MISMATCH");
+  }
+  if (/^(DATE|DATETIME|TIMESTAMP)/iu.test(field.dataType) &&
+      (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/u.test(value))) {
+    throw new QueryError(field.label + " 请使用 YYYY-MM-DD 或完整日期时间。", "TYPE_MISMATCH");
+  }
+  if (/CHAR|CLOB|TEXT/iu.test(field.dataType) && typeof value !== "string")
+    throw new QueryError(field.label + " 请使用字符串，编码保留前导零。", "TYPE_MISMATCH");
 }
 
 interface Projection extends QueryColumn {
@@ -179,13 +227,13 @@ export function compileQuery(
 ): QueryPlan {
   const sources = querySources(query, access);
   const primary = sources[0]!;
-  const resolvedPins: Record<string, FieldSource> = {};
+  const resolvedPins: Record<string, FieldSource> = Object.create(null);
   const pin = (id: string, source: Source, fieldId: string) => {
     resolvedPins[id] = { dataset: source.dataset.id, field: fieldId };
     return sourceField(source, fieldId);
   };
   const resolveField = (id: string) => {
-    const pinned = pinnedFields?.[id];
+    const pinned = pinnedFields && Object.hasOwn(pinnedFields, id) ? pinnedFields[id] : undefined;
     if (pinned) {
       const source = sources.find(({ dataset }) => dataset.id === pinned.dataset);
       if (!source) throw new QueryError(`字段 ${id} 的来源对象已不可用，请重新查询。`);
@@ -211,21 +259,46 @@ export function compileQuery(
     return { id, label: field.field.label, dataType: field.field.dataType, sql: expression };
   });
 
-  const aggregates = (query.aggregations ?? []).map(({ as, op, field: id }): Projection => {
+  const warnings: string[] = [];
+  const binds: SqlValue[] = [];
+  const metrics = (query.aggregations ?? []).map(item => {
+    if (!("metric" in item)) return item;
+    const found = primary.dataset.metrics?.find(m => m.id === item.metric);
+    if (!found) throw new QueryError("指标不可用，请重新查看主对象的指标。", "NOT_RESOLVED");
+    return { op: found.op, as: found.id, field: found.field, condition: found.condition, metric: found.id };
+  });
+  const aggregates = metrics.map((item): Projection => {
+    const { as, op, field: id } = item;
     if (!id && op !== "count") throw new QueryError("所选聚合需要指定字段。");
-    const field = id === undefined ? undefined : resolveField(id);
-    if ((op === "sum" || op === "avg") && !/^(DEC|NUM|INT|BIGINT|SMALLINT|TINYINT|DOUBLE|FLOAT|REAL)/iu.test(field?.field.dataType ?? "")) {
+    const published = "metric" in item;
+    const field = id === undefined ? undefined : published ? sourceField(primary, id) : resolveField(id);
+    const source = field?.source ?? primary;
+    if ((op === "sum" || op === "avg") && !numeric.test(field?.field.dataType ?? "")) {
       throw new QueryError("求和和平均需要数值字段。");
     }
-    const value = (op === "countDistinct" ? "DISTINCT " : "") + (field?.sql ?? "*");
+    if (["sum", "avg", "count"].includes(op) && multiplies(sources, source)) {
+      if (id) throw new QueryError("联查可能重复计算 " + id +
+        "。请移除放大行数的关系、按标识去重计数或使用预汇总视图。", "FANOUT_RISK");
+      warnings.push("count(*) 统计联查结果行数，不能作为人数。");
+    }
+    let expression = field?.sql ?? "*";
+    if ("condition" in item && item.condition) {
+      const condition = sourceField(primary, item.condition.field);
+      validateValue(condition.field, item.condition.value);
+      binds.push(item.condition.value);
+      expression = "CASE WHEN " + condition.sql + " = ? THEN " + expression + " END";
+    }
+    const value = (op === "countDistinct" ? "DISTINCT " : "") + expression;
     const dataType = op === "min" || op === "max" ? field!.field.dataType : "NUMBER";
-    const metric = primary.dataset.metrics?.find((entry) => entry.id === as && entry.op === op && entry.field === id);
+    const metric = primary.dataset.metrics?.find(m => m.id === as && m.op === op && m.field === id &&
+      (published || (!m.condition && source === primary)));
     return { id: as, label: metric?.label ?? aggregateLabels[op], dataType, sql: aggregateNames[op] + "(" + value + ")" };
   });
 
   const aggregated = groups.length > 0 || aggregates.length > 0;
   if (aggregated && query.fields) throw new QueryError("统计查询请在 groupBy 指定要返回的分组字段。");
-  const detailIds = aggregated ? [] : [...new Set(query.fields ?? primary.dataset.fields.map(({ id }) => id))];
+  const detailIds = aggregated ? [] : query.fields ?? primary.dataset.fields.map(({ id }) => id);
+  if (detailIds.length > 100) throw new QueryError("请显式选择不超过 100 个明细字段。");
   const projection = aggregated ? [...groups, ...aggregates] : detailIds.map((id): Projection => {
     const { field, sql } = resolveField(id);
     return { id, label: field.label, dataType: field.dataType, sql };
@@ -234,10 +307,18 @@ export function compileQuery(
     throw new QueryError("至少查询一列，且结果列标识不能重复。");
   }
 
-  const binds: SqlValue[] = [];
   const hasDepartmentSources = sources.some(({ dataset }) => dataset.scope === "department");
   const departmentIds = hasDepartmentSources ? [...new Set(access.departmentIds)].sort() : [];
   const from = sourceSql(sources, departmentIds, binds);
+  if (hasDepartmentSources && !departmentIds.length) warnings.push("没有已授权部门，不能据此判断实际人数。");
+  function checkFilter(filter: Filter): void {
+    if ("filters" in filter) return filter.filters.forEach(checkFilter);
+    if ("value" in filter) {
+      const field = resolveField(filter.field).field;
+      for (const value of Array.isArray(filter.value) ? filter.value : [filter.value]) validateValue(field, value);
+    }
+  }
+  if (query.filter) checkFilter(query.filter);
   const where = query.filter ? " WHERE " + compileFilter(query.filter, (id) => resolveField(id).sql, binds) : "";
   const grouped = groups.length ? " GROUP BY " + groups.map(({ sql }) => sql).join(", ") : "";
 
@@ -246,6 +327,7 @@ export function compileQuery(
   for (const { field, direction = "asc" } of query.orderBy ?? []) {
     const expression = aggregated ? outputField.get(field) : resolveField(field).sql;
     if (!expression) throw new QueryError("统计查询只能按分组字段或聚合结果排序。");
+    if (sortFields.has(expression)) throw new QueryError("排序字段不能重复。");
     sortFields.set(expression, direction.toUpperCase());
   }
 
@@ -256,7 +338,7 @@ export function compileQuery(
     : stable ? keySources.flatMap((source) => source.dataset.sortFields.map((id) => sourceField(source, id).sql)) : [];
   for (const key of keys) if (!sortFields.has(key)) sortFields.set(key, "ASC");
   const order = sortFields.size ? " ORDER BY " + [...sortFields].map(([field, direction]) => field + " " + direction).join(", ") : "";
-  const columnAliases: Record<string, string> = {};
+  const columnAliases: Record<string, string> = Object.create(null);
   const usedAliases = new Set(projection.map(({ id }) => id.toUpperCase()));
   let aliasIndex = 0;
   for (const { id } of projection) {
@@ -276,14 +358,23 @@ export function compileQuery(
   const fieldSignature = Object.keys(resolvedPins).sort().map((id) => [
     id, resolvedPins[id]!.dataset, resolvedPins[id]!.field,
   ]);
+  const definitions = JSON.stringify({
+    sources: sources.map(({dataset, join}) => [dataset.schema, dataset.name, dataset.scope,
+      join && [join.relation.id, join.from.dataset.id, relationKeys(join.relation), join.relation.kind, join.relation.cardinality]]),
+    metrics: metrics.filter(m => "metric" in m),
+  });
   return {
+    warnings,
+    basis: { dataset: primary.dataset.label, datasetId: primary.dataset.id, grain: primary.dataset.grain,
+      scope: hasDepartmentSources ? (departmentIds.length ? "当前授权部门" : "无授权部门") : "共享码表",
+      joins: query.joins, filter: query.filter, groupBy: query.groupBy, aggregations: metrics, orderBy: query.orderBy },
     sql: "SELECT " + select + " FROM " + from + where + grouped + order,
     binds,
     columns: projection.map(({ id, label, dataType }) => ({ id, label, dataType })),
     columnAliases,
     query: {
       query: aggregated ? query : { ...query, fields: detailIds },
-      pinnedFields: resolvedPins,
+      pinnedFields: resolvedPins, definitions,
     },
     stable,
     departmentIds,

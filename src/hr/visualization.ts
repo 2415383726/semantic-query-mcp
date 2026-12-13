@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import { QueryError } from "./query-compiler.js";
-import type { QueryService } from "./query-service.js";
+import { recommendedDisplay, type QueryService } from "./query-service.js";
 import type { QuerySpec } from "./query-schema.js";
 import { toolFailure } from "./tool-response.js";
 
@@ -18,7 +18,7 @@ function chartFields(query: QuerySpec) {
   if (!group || !aggregate || query.groupBy?.length !== 1 || query.aggregations?.length !== 1) {
     throw new QueryError("图表需要一个分组字段和一个统计值。可以调整查询，或使用表格。");
   }
-  return { group, aggregate };
+  return { group, aggregate: "metric" in aggregate ? {as: aggregate.metric} : aggregate };
 }
 
 function chartLabel(value: unknown, bucket?: string): string {
@@ -42,7 +42,7 @@ async function chartData(service: QueryService, employeeId: string, queryRef: st
   const sorted = mode === "line" ? [{ field: group.field, direction: "asc" as const }] : query.orderBy;
   const plan = await service.prepare(employeeId, {
     query: { ...query, orderBy: sorted },
-    pinnedFields: prepared.pinnedFields,
+    pinnedFields: prepared.pinnedFields, definitions: prepared.definitions,
   });
   const limit = chartLimit[mode];
   const rows = await service.hr.database.query(plan.sql + " LIMIT " + (limit + 1), plan.binds);
@@ -76,8 +76,8 @@ export function registerVisualization(
 
   server.registerTool("hr_visualize_query", {
     title: "打开 HR 查询结果",
-    description: "使用已有查询引用打开可翻页表格，或展示折线图、饼图、柱状图。图表使用分组统计查询。",
-    inputSchema: z.object({ queryRef: z.uuid(), display: display.default("table") }),
+    description: "用 queryRef 打开表格或统计图。auto 自动选择。",
+    inputSchema: z.strictObject({ queryRef: z.uuid(), display: z.enum(["auto", ...display.options]).default("table") }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { resourceUri: QUERY_APP_URI } },
   }, async ({ queryRef, display: mode }) => {
@@ -85,7 +85,9 @@ export function registerVisualization(
     try {
       const prepared = queries.resolve(employeeId, queryRef);
       await queries.prepare(employeeId, prepared);
-      if (mode !== "table") chartFields(prepared.query);
+      if (mode === "auto") mode = recommendedDisplay(prepared.query);
+      if (mode !== "table" && !chartFields(prepared.query).group.bucket && mode === "line")
+        throw new QueryError("折线图需要按年或月分组。");
       return {
         content: [{ type: "text", text: "已打开查询结果 App。" }],
         structuredContent: { queryRef, display: mode },
@@ -97,8 +99,8 @@ export function registerVisualization(
 
   server.registerTool("hr_read_visualization", {
     title: "读取 HR 结果 App 数据",
-    description: "供结果 App 读取当前工号的表格页或完整分组数据。",
-    inputSchema: z.object({ queryRef: z.uuid(), display, cursor: z.uuid().optional() }),
+    description: "仅供结果 App 取数。",
+    inputSchema: z.strictObject({ queryRef: z.uuid(), display, cursor: z.uuid().optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ["app"] } },
   }, async ({ queryRef, display: mode, cursor }) => {

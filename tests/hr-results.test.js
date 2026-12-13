@@ -110,3 +110,106 @@ test("MCP App 加载结果资源并按工号读取表格和统计图", async (t)
   catalog.replaceGrants("reader", []);
   assert.equal((await call("hr_read_visualization", { queryRef, display: "table" })).isError, true);
 });
+
+test("工具清单公开且精简，错位条件和无效类型不取数，纯文本足以继续翻页", async (t) => {
+  const { rpc, call, observed } = await fixture(t);
+  const { tools } = await rpc("tools/list", {}, null);
+  assert.equal(
+    tools.some((x) => x.name.startsWith("demo")),
+    false,
+  );
+  const schema = tools.find((x) => x.name === "hr_query").inputSchema;
+  assert.ok(!JSON.stringify(tools).includes("ROSTER"));
+  assert.equal(schema.additionalProperties, false);
+  if (process.env.HR_INLINE_SCHEMA !== "1") assert.ok(schema.$defs);
+  t.diagnostic(
+    "HR 工具清单 UTF-8 字节 " +
+      Buffer.byteLength(JSON.stringify(tools)) +
+      "，查询 Schema " +
+      Buffer.byteLength(JSON.stringify(schema)),
+  );
+  const bad = await call("hr_query", { query: { dataset }, filter: { field: "CATEGORY", op: "eq", value: "正式" } });
+  assert.equal(bad.isError, true);
+  assert.equal(bad.structuredContent.error.expectedPath, "query.filter");
+  const wrong = await call("hr_query", { query: { dataset, filter: { field: "PSN_CODE", op: "eq", value: 1 } } });
+  assert.equal(wrong.structuredContent.error.code, "TYPE_MISMATCH");
+  assert.equal(observed.length, 0);
+  const first = await call("hr_query", { intent: { dataset: "在职名册", fields: ["工号", "人员类别"] }, pageSize: 1 });
+  assert.match(first.content[0].text, /正式/u);
+  assert.ok(first.content[0].text.includes(first.structuredContent.nextCursor));
+  assert.ok(first.content[0].text.includes(first.structuredContent.queryRef));
+});
+
+test("搜索和动态示例只基于可见定义，同名指标先澄清，自动推荐统计图", async (t) => {
+  const { catalog, call, observed } = await fixture(t);
+  const metric = {
+    id: "people",
+    label: "在职人数",
+    datasetId: dataset,
+    op: "countDistinct",
+    field: "PSN_CODE",
+    description: "按工号",
+  };
+  catalog.saveMetric(metric);
+  const extra = { ...catalog.findDataset(dataset), id: "SECOND", name: "SECOND", label: "另一名册" };
+  catalog.saveDataset(extra);
+  catalog.saveMetric({ ...metric, datasetId: "SECOND" });
+  const grants = catalog.grants("reader");
+  catalog.replaceGrants("reader", [...grants, { datasetId: "SECOND", fieldIds: ["PSN_CODE"] }]);
+  const intent = { metric: "在职人数", groupBy: ["人员类别"] };
+  const ambiguous = await call("hr_query", { intent });
+  assert.equal(ambiguous.structuredContent.error.code, "AMBIGUOUS_NAME");
+  assert.equal(observed.length, 0);
+  catalog.replaceGrants("reader", grants);
+  const found = await call("hr_list_datasets", { search: "在职人数" });
+  assert.deepEqual(
+    found.structuredContent.matches.map((m) => m.dataset),
+    [dataset],
+  );
+  const help = await call("hr_learn", { topic: "statistics", dataset });
+  assert.deepEqual(help.structuredContent.examples.statistics.query.aggregations, [{ metric: "people" }]);
+  const result = await call("hr_query", { intent });
+  assert.equal(result.structuredContent.recommendedDisplay, "bar");
+  const { queryRef } = result.structuredContent;
+  const view = await call("hr_visualize_query", { queryRef, display: "auto" });
+  assert.equal(view.structuredContent.display, "bar");
+  const chart = await call("hr_read_visualization", view.structuredContent);
+  assert.equal(chart.structuredContent.points[0].value, 2);
+  catalog.saveMetric({ ...metric, condition: { field: "HIRED_ON", value: "2025-01-01" } });
+  catalog.replaceGrants("reader", [{ datasetId: dataset, fieldIds: ["CATEGORY", "PSN_CODE"] }]);
+  assert.equal((await call("hr_query", { queryRef })).isError, true);
+  assert.deepEqual((await call("hr_list_datasets", { search: "在职人数" })).structuredContent.matches, []);
+});
+
+test("大目录与关键词检索有界分页，越权字段不进结果或联查路径", async (t) => {
+  const { catalog, call } = await fixture(t);
+  const base = catalog.findDataset(dataset);
+  const grants = catalog.grants("reader");
+  for (let n = 0; n < 25; n++) {
+    const id = "R" + String(n).padStart(2, "0");
+    catalog.saveDataset({ ...base, id, name: id, label: "样例" + n, personField: "PSN_CODE" });
+    grants.push({ datasetId: id, fieldIds: ["CATEGORY"] });
+  }
+  catalog.replaceGrants("reader", grants);
+  catalog.saveRelation({
+    id: "blocked",
+    label: "受限匹配",
+    fromDataset: dataset,
+    toDataset: "R00",
+    fromField: "CATEGORY",
+    toField: "CATEGORY",
+    extraKeys: [{ fromField: "PSN_CODE", toField: "PSN_CODE" }],
+    kind: "inner",
+    cardinality: "one-to-one",
+  });
+  const list = (await call("hr_list_datasets", {})).structuredContent;
+  assert.equal(list.datasets.length, 20);
+  assert.equal(list.nextOffset, 20);
+  const matches = (await call("hr_list_datasets", { search: "样例", offset: 5 })).structuredContent;
+  assert.equal(matches.matches[0].dataset, "R05");
+  assert.equal(matches.nextOffset, 10);
+  const detail = (await call("hr_describe_dataset", { datasetId: "R00", joinTo: dataset })).structuredContent.dataset;
+  assert.deepEqual(detail.joinPlan.paths, []);
+  assert.ok(!JSON.stringify(detail).includes("PSN_CODE"));
+  assert.equal((await call("hr_list_datasets", { search: "工号" })).structuredContent.matches.length, 1);
+});

@@ -44,14 +44,14 @@ export async function createHttpApplication(options: {
   const handler = toNodeHandler(createMcpHandler(
     ({ authInfo }) => {
       const employeeId = authenticatedEmployeeId(authInfo);
-      const server = createTimeServer({ employeeId, html, timeZone });
+      const server = createTimeServer({ employeeId, html, timeZone, hideDemo: Boolean(hr) });
       if (hr) {
         registerDiscoveryTools(server, hr, employeeId);
         registerAssistanceTools(server, hr, employeeId);
       }
       if (queries) registerQueryTool(server, queries, employeeId);
       if (queries && resultsHtml) registerVisualization(server, queries, resultsHtml, employeeId);
-      if (exportService) registerExportTools(server, exportService, employeeId);
+      if (exportService) registerExportTools(server, exportService, employeeId, queries);
       return server;
     },
     { legacy: "stateless" },
@@ -66,6 +66,19 @@ export async function createHttpApplication(options: {
     app.get(EXPORT_DOWNLOAD_ROUTE, createExportDownloadHandler(exportService));
   }
   app.all("/mcp", createAuthentication(authentication), async (request, response) => {
+    // Authentication has consumed the gateway envelope. Never pass it to business schemas.
+    const params = request.body?.params;
+    if (request.body?.method === "tools/call" && params?.arguments && typeof params.arguments === "object") {
+      delete params.arguments.__forwardHeaders;
+    }
+    if (process.env.HR_TOOL_LOG === "1" && request.body?.method === "tools/call") {
+      const started = performance.now();
+      const name = ["hr_list_datasets", "hr_describe_dataset", "hr_query", "hr_get_filter_values", "hr_learn",
+        "hr_read_visualization", "hr_visualize_query", "hr_export_query", "hr_get_export_status"]
+        .includes(params.name) ? params.name : "other";
+      response.on("finish", () => console.info(JSON.stringify({tool: name, status: response.statusCode,
+        elapsedMs: Math.round(performance.now() - started)})));
+    }
     await handler(request, response, request.body);
   });
   return Object.assign(app, {

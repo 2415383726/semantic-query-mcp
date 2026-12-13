@@ -53,3 +53,13 @@ fieldset legend { padding-inline: .4rem; }
 #status { padding: .75rem 1rem; background: var(--accent-background); color: #184f45; border-radius: .4rem; margin: 0 0 1rem; }
 #status.error { color: #8a211b; background: #fdece9; }
 @media (max-width: 610px) { .fields { grid-template-columns: 1fr; } main { padding-top: 1rem; } }
+.hint { color: #3c5753; font-size: .88rem; line-height: 1.6; margin-bottom: 1rem; }
+#columns details[open] { min-width: 12rem; }
+#columns summary { color: var(--accent); cursor: pointer; padding-block: .45rem; }
+#columns td:nth-child(2) { overflow-wrap: anywhere; min-width: 9rem; }
+#columns td:nth-child(4) { min-width: 10rem; }
+#relationships form + form { margin-top: 2rem; padding-top: 2rem; border-top: 1px solid var(--line); }
+.pair { display: grid; grid-template-columns: 1fr 1fr auto; gap: 1rem; align-items: center; }
+#add-key { margin-bottom: .8rem; }
+.tabs { flex-wrap: wrap; }
+@media (max-width: 610px) { .pair { grid-template-columns: 1fr; margin-bottom: 1rem; } }

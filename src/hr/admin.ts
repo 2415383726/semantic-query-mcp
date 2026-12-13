@@ -12,7 +12,9 @@ export interface AdminCredentials {
 
 const key = z.string().min(1).max(256);
 const description = z.string().max(2000).optional();
+const aliases = z.array(z.string().trim().min(1).max(128)).max(20).optional();
 const publishSchema = z.object({
+  aliases, personField: key.optional(), grainType: z.enum(["person", "record", "reference"]).optional(),
   name: key,
   label: z.string().max(256).optional(),
   description,
@@ -23,6 +25,8 @@ const publishSchema = z.object({
     name: key,
     label: z.string().max(256).optional(),
     description,
+    aliases, unit: z.string().max(32).optional(), businessType: z.string().max(64).optional(),
+    valueLabels: z.record(key, key).refine(v => Object.keys(v).length <= 200).optional(),
     filterValues: z.boolean().optional(),
   })).min(1),
 });
@@ -32,12 +36,14 @@ const grantSchema = z.object({
 const relationSchema = z.strictObject({
   id: key, label: key,
   fromDataset: key, fromField: key, toDataset: key, toField: key,
+  extraKeys: z.array(z.strictObject({fromField: key, toField: key})).max(7).optional(),
   kind: z.enum(["inner", "left"]),
   cardinality: z.enum(["one-to-one", "many-to-one", "one-to-many", "many-to-many"]),
 });
 const metricSchema = z.strictObject({
   id: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/u),
   datasetId: key, field: key, label: key, description: z.string().max(2000),
+  condition: z.strictObject({field: key, value: z.union([z.string().min(1).max(256), z.number()])}).optional(),
   op: z.enum(["count", "countDistinct", "sum", "avg", "min", "max"]),
 });
 const loginSchema = z.object({ username: key, password: z.string().min(1).max(4096) });

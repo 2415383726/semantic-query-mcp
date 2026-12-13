@@ -29,7 +29,7 @@ export async function connectDameng(options: DamengOptions): Promise<Database> {
   // Keep DM DATE and TIMESTAMP values in database notation without a JS timezone conversion.
   if (!dmdb.fetchAsString.includes(dmdb.DATE)) dmdb.fetchAsString = [...dmdb.fetchAsString, dmdb.DATE];
   const host = options.host.includes(":") && !options.host.startsWith("[") ? `[${options.host}]` : options.host;
-  const settings = new URLSearchParams({ user: options.user, password: options.password });
+  const settings = new URLSearchParams({ user: options.user, password: options.password, connectTimeout: "10000", socketTimeout: "60000" });
   const connection: dmdb.PoolAttributes = {
     connectString: `dm://${host}:${options.port}?${settings}`,
     poolMin: 1,

@@ -67,6 +67,42 @@ function textbox(name, value, placeholder, label, maxLength) {
   return input;
 }
 
+function aliases(input) {
+  return [...new Set(input.split(/[,，、]/u).map(x => x.trim()).filter(Boolean))];
+}
+
+function fieldOptions(field) {
+  const details = element("details");
+  details.append(element("summary", "更多"));
+  for (const [key, title, length] of [["aliases","别名（逗号分隔）",2600],["businessType","业务类型",64],["unit","单位",32]]) {
+    const label = element("label", title);
+    const value = key === "aliases" ? field?.aliases?.join("，") : field?.[key];
+    label.append(textbox(key, value ?? "", "", title, length));
+    details.append(label);
+  }
+  const mapping = element("textarea");
+  mapping.name = "valueLabels";
+  mapping.rows = 3;
+  mapping.placeholder = "01=正式\n02=合同";
+  mapping.value = Object.entries(field?.valueLabels ?? {}).map(([k,v]) => k + "=" + v).join("\n");
+  const label = element("label","编码=名称（每行一项）");
+  label.append(mapping);
+  details.append(label);
+  return details;
+}
+
+function mapping(row) {
+  const pairs = new Map();
+  for (const line of selectedField(row,"valueLabels").value.split(/\r?\n/u).filter(s => s.trim())) {
+    const index = line.indexOf("=");
+    const key = line.slice(0,index).trim();
+    const label = line.slice(index+1).trim();
+    if (index < 1 || !key || !label || pairs.has(key)) throw new Error(row.dataset.name + " 的编码映射格式错误或重复。");
+    pairs.set(key, label);
+  }
+  return pairs.size ? Object.fromEntries(pairs) : undefined;
+}
+
 function access(loggedIn) {
   login.hidden = loggedIn;
   workspace.hidden = !loggedIn;
@@ -86,9 +122,10 @@ async function displayColumns() {
   byId("publication-state").textContent = "";
   const current = datasets.find((entry) => entry.id === chosen);
   const source = sourceObjects.find((entry) => entry.name === chosen);
-  for (const [key, fallback] of Object.entries({ label: "", scope: "department", grain: "" })) {
+  for (const [key, fallback] of Object.entries({ label: "", scope: "department", grain: "", grainType: "" })) {
     publication.elements.namedItem(key).value = current?.[key] ?? fallback;
   }
+  publication.elements.namedItem("objectAliases").value = current?.aliases?.join("，") ?? "";
   publication.elements.namedItem("description").value = current?.descriptionOverride ?? "";
   publication.elements.namedItem("description").placeholder = source?.description ?? "";
   if (!chosen) return;
@@ -109,15 +146,22 @@ async function displayColumns() {
       textbox("fieldDescription", field?.descriptionOverride ?? "", column.description, column.name + " 的说明", 2000),
       checkbox("sort", current?.sortFields.includes(column.name) ?? false, column.name + " 用于分页排序"),
       checkbox("filter", field?.filterValues ?? false, column.name + " 允许查询候选值"),
+      checkbox("person", current?.personField === column.name, column.name + " 是人员标识"),
+      fieldOptions(field),
     ];
     for (const control of cells) {
       const cell = element("td");
       cell.append(control);
       row.append(cell);
     }
-    const [active, , label, description, sort, filter] = cells;
+    const [active, , label, description, sort, filter, person, options] = cells;
+    person.addEventListener("change", () => {
+      if (person.checked) for (const other of columns.querySelectorAll('[name="person"]')) {
+        if (other !== person) other.checked = false;
+      }
+    });
     const refresh = () => {
-      for (const input of [label, description, sort, filter]) input.disabled = !active.checked;
+      for (const input of [label, description, sort, filter, person, ...options.querySelectorAll("input,textarea")]) input.disabled = !active.checked;
     };
     active.addEventListener("change", refresh);
     refresh();
@@ -138,7 +182,8 @@ async function displayGrants() {
   if (request !== grantRequest) return;
   const selected = new Map(grants.map((grant) => [grant.datasetId, new Set(grant.fieldIds)]));
   for (const dataset of datasets.filter(({ scope }) => scope === "department")) {
-    const allowed = selected.get(dataset.id);
+    const granted = selected.get(dataset.id);
+    const allowed = granted?.size ? granted : undefined;
     const group = element("fieldset");
     group.dataset.datasetId = dataset.id;
     const legend = element("legend");
@@ -204,15 +249,22 @@ handle(roleList, "change", displayGrants);
 handle(publication, "submit", async () => {
   const model = Object.fromEntries(new FormData(publication));
   const chosen = [...columns.rows].filter((row) => selectedField(row, "active").checked);
+  if (model.scope === "shared" && !confirm("共享码表对所有已认证用户开放，不检查角色和部门。确认发布吗？")) return;
   await call("/datasets", "PUT", {
     name: objects.value,
     scope: model.scope,
     label: model.label,
     description: model.description,
-    grain: model.grain,
+    grain: model.grain, grainType: model.grainType || undefined,
+    aliases: aliases(model.objectAliases),
+    personField: chosen.find(row => selectedField(row,"person").checked)?.dataset.name,
     sortFields: chosen.filter((row) => selectedField(row, "sort").checked).map((row) => row.dataset.name),
     fields: chosen.map((row) => ({
       name: row.dataset.name,
+      aliases: aliases(selectedField(row, "aliases").value),
+      unit: selectedField(row, "unit").value.trim() || undefined,
+      businessType: selectedField(row,"businessType").value.trim() || undefined,
+      valueLabels: mapping(row),
       label: selectedField(row, "fieldLabel").value,
       description: selectedField(row, "fieldDescription").value,
       filterValues: selectedField(row, "filter").checked,

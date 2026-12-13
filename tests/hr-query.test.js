@@ -175,3 +175,60 @@ test("未授予部门范围的工号没有可见业务记录", async () => {
   assert.deepEqual(output.rows, []);
   assert.equal(output.truncated, false);
 });
+
+test("新增条件保留原筛选和原引用，引用可在重建服务后按同一工号读取", async () => {
+  const { QueryService } = await import("../dist/server/hr/query-service.js");
+  const query = { dataset: hrDataset, fields: ["NAME"], filter: { field: "NAME", op: "eq", value: "同名" } };
+  const first = await result({ query, validateOnly: true });
+  const second = await result({
+    queryRef: first.queryRef,
+    refine: {
+      addFilter: { field: "PSN_CODE", op: "eq", value: "0001" },
+      orderBy: [{ field: "NAME", direction: "desc" }],
+    },
+  });
+  assert.deepEqual(queryCalls[0].binds, ["010", "011", "同名", "0001"]);
+  assert.match(queryCalls[0].sql, /NAME" DESC/u);
+  const restarted = new QueryService(hr);
+  assert.equal(restarted.resolve("0001", first.queryRef).query.filter.value, "同名");
+  assert.throws(() => restarted.resolve("0002", second.queryRef));
+});
+
+test("联查检测分支放大，反向内联查、属性变更与多路径提示", async () => {
+  const { compileQuery } = await import("../dist/server/hr/query-compiler.js");
+  const { joinPaths } = await import("../dist/server/hr/relations.js");
+  const sources = ["A", "B", "C"].map((id) => ({
+    ...published,
+    id,
+    name: id,
+    fields: [...published.fields, { id: "AMOUNT", name: "AMOUNT", dataType: "NUMBER", label: "金额" }],
+  }));
+  const relations = ["B", "C"].map((id) => ({
+    id,
+    fromDataset: "A",
+    toDataset: id,
+    fromField: "PSN_CODE",
+    toField: "PSN_CODE",
+    cardinality: "one-to-many",
+    kind: "inner",
+  }));
+  const access = { datasets: sources, departmentIds: ["01"], relations };
+  const query = {
+    dataset: "A",
+    joins: [{ relation: "B" }],
+    aggregations: [{ op: "sum", field: "B.AMOUNT", as: "amt" }],
+  };
+  assert.ok(compileQuery(query, access));
+  query.joins.push({ relation: "C" });
+  assert.throws(
+    () => compileQuery(query, access),
+    (e) => e.code === "FANOUT_RISK",
+  );
+  const [joins] = joinPaths(relations, "B", "C").paths;
+  assert.deepEqual(joins, [{ relation: "B", reverse: true }, { relation: "C" }]);
+  assert.match(compileQuery({ dataset: "B", joins, fields: ["C.NAME"] }, access).sql, /INNER JOIN/u);
+  relations.push({ ...relations[1], id: "direct", fromDataset: "B" });
+  assert.equal(joinPaths(relations, "B", "C").paths.length, 2);
+  relations[0].kind = "left";
+  assert.throws(() => compileQuery({ dataset: "B", joins }, access));
+});

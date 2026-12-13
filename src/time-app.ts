@@ -8,10 +8,12 @@ export function createTimeServer(options: {
   html: string;
   timeZone: string;
   employeeId?: string;
+  hideDemo?: boolean;
 }): McpServer {
   const { html, timeZone, employeeId } = options;
-  const server = new McpServer({ name: "hr-mcp-admin", version: "0.1.0" });
+  const server = new McpServer({ name: "hr-mcp-admin", version: "0.2.0" });
 
+  if (options.hideDemo) return server;
   server.registerResource(
     "demo/time",
     TIME_APP_URI,

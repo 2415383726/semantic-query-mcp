@@ -336,3 +336,98 @@ test("达梦 8 大导出与并发查询", {
 
   console.info(`达梦 8 大导出与并发查询：${Date.now() - started} ms，maxRSS ${process.resourceUsage().maxRSS} KB，导出期间并发查询 ${concurrent} 次`);
 });
+
+test(
+  "达梦 8 按名称检索、条件指标、复合联查、追问和直接导出",
+  {
+    skip: !enabled,
+    timeout: 45_000,
+  },
+  async (t) => {
+    const { origin } = await listen(t);
+    const admin = await adminClient(origin);
+    await publishFixture(admin);
+    const dataset = "V_HR_ROSTER";
+    const roster = datasets[dataset];
+    await admin("/datasets", "PUT", {
+      ...roster,
+      name: dataset,
+      label: "在职名册",
+      aliases: ["花名册"],
+      personField: "PSN_CODE",
+      grainType: "person",
+      fields: roster.fields.map((name) =>
+        name === "EMPLOYMENT_TYPE"
+          ? { name, label: "类别", aliases: ["用工"], filterValues: true, valueLabels: { 正式: "正式员工" } }
+          : { name },
+      ),
+    });
+    const metric = {
+      id: "formal",
+      label: "正式人数",
+      datasetId: dataset,
+      field: "PSN_CODE",
+      op: "countDistinct",
+      description: "在职名册正式人员",
+      condition: { field: "EMPLOYMENT_TYPE", value: "正式" },
+    };
+    await admin("/metrics", "PUT", metric);
+    const byName = await runQuery(origin, { intent: { metric: "正式人数" } });
+    assert.deepEqual(byName.rows, [{ formal: 2 }]);
+    const search = await tool(origin, "hr_list_datasets", { search: "正式人数" });
+    const [match] = search.structuredContent.matches;
+    assert.deepEqual((await runQuery(origin, match.example)).rows, byName.rows);
+    const plan = (await tool(origin, "hr_describe_dataset", { datasetId: dataset, joinTo: "V_HR_ALLOWANCES" }))
+      .structuredContent.dataset.joinPlan;
+    assert.deepEqual(plan.paths, [[{ relation: "roster-assignments" }, { relation: "assignments-allowances" }]]);
+    const names = await tool(origin, "hr_get_filter_values", {
+      dataset,
+      field: "EMPLOYMENT_TYPE",
+      search: "员工",
+      filters: [{ field: "DEPT_ID", value: "010" }],
+    });
+    assert.deepEqual(names.structuredContent.values, [{ value: "正式", label: "正式员工" }]);
+    const refined = await runQuery(origin, {
+      queryRef: byName.queryRef,
+      refine: { addFilter: { field: "DEPT_ID", op: "eq", value: "010" } },
+    });
+    assert.deepEqual(refined.rows, [{ formal: 1 }]);
+    assert.notEqual(refined.queryRef, byName.queryRef);
+    assert.deepEqual((await runQuery(origin, { queryRef: byName.queryRef })).rows, byName.rows);
+
+    await admin("/relationships", "PUT", {
+      id: "same-department",
+      label: "本部门任职",
+      fromDataset: dataset,
+      fromField: "PSN_CODE",
+      toDataset: "V_HR_ASSIGNMENTS",
+      toField: "PSN_CODE",
+      extraKeys: [{ fromField: "DEPT_ID", toField: "DEPT_ID" }],
+      kind: "inner",
+      cardinality: "one-to-many",
+    });
+    const same = await runQuery(origin, {
+      query: { dataset, joins: [{ relation: "same-department" }], fields: ["ASSIGNMENT_ID"] },
+    });
+    assert.deepEqual(
+      same.rows.map((x) => x.ASSIGNMENT_ID),
+      [1, 4, 5],
+    );
+    const args = {
+      intent: { dataset: "花名册", fields: ["PSN_CODE"], filters: [{ field: "用工", value: "正式员工" }] },
+      waitSeconds: 5,
+      requestId: "direct",
+    };
+    const first = await tool(origin, "hr_export_query", args);
+    assert.equal(first.structuredContent.rows, 2, JSON.stringify(first));
+    assert.equal(
+      (await tool(origin, "hr_export_query", args)).structuredContent.exportId,
+      first.structuredContent.exportId,
+    );
+    await admin("/metrics", "PUT", { ...metric, condition: { field: "EMPLOYMENT_TYPE", value: "合同" } });
+    assert.equal(
+      (await tool(origin, "hr_query", { queryRef: byName.queryRef })).structuredContent.error.code,
+      "DEFINITION_CHANGED",
+    );
+  },
+);

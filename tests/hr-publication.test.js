@@ -166,3 +166,31 @@ test("管理网页发布字段和角色授权后，MCP 按当前工号渐进发�
   assert.deepEqual((await describe("0001")).fields.map(({ id }) => id), ["PSN_CODE", "NAME", "DEPT_ID"]);
   assert.equal((await admin(base, "datasets", { cookie })).status, 401);
 });
+
+test("透传令牌通过鉴权后从严格参数中移除，错误不回显令牌", async (t) => {
+  const hr = new HrService(fixture(), new Catalog(":memory:"), "HR_FIX", "AUTH_FIX");
+  await hr.publish({ name: "ROSTER", scope: "department", sortFields: [], fields: [{ name: "PSN_CODE" }] });
+  await hr.grant("base", [{ datasetId: "ROSTER", fieldIds: ["PSN_CODE"] }]);
+  const idp = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ user: { username: "0001" } }));
+  }).listen(0, "127.0.0.1");
+  const app = await createHttpApplication({ hr, apiKeys: [], introspectUrl: await listen(idp) });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await Promise.all([close(idp), close(server)]);
+    await hr.close();
+  });
+  const origin = await listen(server);
+  const args = {
+    query: { dataset: "ROSTER", fields: ["PSN_CODE"] },
+    validateOnly: true,
+    __forwardHeaders: { Authorization: "Bearer gateway-credential" },
+  };
+  const valid = await tool(origin, "hr_query", args, {});
+  assert.ok(valid.structuredContent.queryRef, JSON.stringify(valid));
+  assert.ok(!JSON.stringify(valid).includes("gateway-credential"));
+  const bad = await tool(origin, "hr_query", { ...args, filter: { field: "PSN_CODE", op: "eq", value: "0001" } }, {});
+  assert.equal(bad.isError, true);
+  assert.ok(!JSON.stringify(bad).includes("gateway-credential"));
+});

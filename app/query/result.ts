@@ -25,7 +25,7 @@ const chartHeading = document.getElementById("chart-heading")!;
 const chartLegend = document.getElementById("chart-legend")!;
 const chartDetails = document.querySelector<HTMLDetailsElement>("#chart-details")!;
 const chartValues = document.querySelector<HTMLTableElement>("#chart-values")!;
-const app = new App({ name: "HR 查询结果", version: "0.1.0" }, {}, { autoResize: true });
+const app = new App({ name: "HR 查询结果", version: "0.2.0" }, {}, { autoResize: true });
 
 let queryRef: string | undefined;
 let display: Display = "table";

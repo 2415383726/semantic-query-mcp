@@ -119,18 +119,40 @@ export class ExportService<Query> {
       );
       CREATE INDEX IF NOT EXISTS hr_export_queue ON hr_export (status, createdAt);
     `);
+    this.#state.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS export_requests (
+        employeeId TEXT NOT NULL, requestId TEXT NOT NULL,
+        exportId TEXT NOT NULL REFERENCES hr_export(exportId) ON DELETE CASCADE,
+        PRIMARY KEY(employeeId, requestId)
+      );`);
     this.#maintenance = setInterval(() => this.#schedule(), MAINTENANCE_MS);
     this.#maintenance.unref();
     this.#schedule();
   }
 
-  enqueue(employeeId: string, queryRef: string): ExportStatus {
+  enqueue(employeeId: string, queryRef: string, requestId?: string): ExportStatus {
     const query = this.#options.queries.resolve(employeeId, queryRef);
     const exportId = randomUUID();
-    this.#state.prepare(`
-      INSERT INTO hr_export (exportId, employeeId, queryJson, status, createdAt)
-      VALUES (?, ?, ?, 'queued', ?)
-    `).run(exportId, employeeId, JSON.stringify(query), this.#now());
+    const json = JSON.stringify(query);
+    this.#state.exec("BEGIN IMMEDIATE");
+    try {
+      if (requestId) {
+        const previous = this.#state.prepare(`SELECT j.exportId, j.queryJson FROM export_requests r
+          JOIN hr_export j ON j.exportId=r.exportId WHERE r.employeeId=? AND r.requestId=?`).get(employeeId, requestId);
+        if (previous) {
+          if (previous.queryJson !== json) throw new ExportAccessError(403, "该 requestId 已用于不同查询，请换用新的标识。");
+          this.#state.exec("COMMIT");
+          return {exportId: String(previous.exportId), status:"queued"};
+        }
+      }
+      this.#state.prepare(`INSERT INTO hr_export (exportId, employeeId, queryJson, status, createdAt)
+        VALUES (?, ?, ?, 'queued', ?)`).run(exportId, employeeId, json, this.#now());
+      if (requestId) this.#state.prepare("INSERT INTO export_requests VALUES (?, ?, ?)").run(employeeId, requestId, exportId);
+      this.#state.exec("COMMIT");
+    } catch (error) {
+      this.#state.exec("ROLLBACK");
+      throw error;
+    }
     this.#schedule();
     return { exportId, status: "queued" };
   }

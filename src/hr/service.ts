@@ -1,5 +1,6 @@
-import type { PublishedMetric, PublishedRelation } from "./relations.js";
-import { Catalog, DEPARTMENT_COLUMN, type PublishedDataset, type RoleGrant } from "./catalog.js";
+import { numeric, QueryError, validateValue } from "./query-compiler.js";
+import { relationKeys, type PublishedMetric, type PublishedRelation } from "./relations.js";
+import { Catalog, DEPARTMENT_COLUMN, type FieldMetadata, type PublishedDataset, type RoleGrant } from "./catalog.js";
 import { qualifiedName, type Database } from "./database.js";
 
 export interface HrAccess {
@@ -26,8 +27,11 @@ export interface PublicationInput {
   description?: string;
   scope: "department" | "shared";
   grain?: string;
+  aliases?: string[];
+  grainType?: PublishedDataset["grainType"];
+  personField?: string;
   sortFields: string[];
-  fields: { name: string; label?: string; description?: string; filterValues?: boolean }[];
+  fields: (FieldMetadata & { name: string; label?: string; description?: string; filterValues?: boolean })[];
 }
 
 export class HrInputError extends Error {}
@@ -100,6 +104,7 @@ export class HrService {
       if (!column) throw new HrInputError("所选字段不存在。");
       const descriptionOverride = field.description?.trim() || undefined;
       return {
+        aliases: field.aliases, unit: field.unit, businessType: field.businessType, valueLabels: field.valueLabels,
         id: column.name,
         name: column.name,
         label: field.label?.trim() || column.name,
@@ -113,12 +118,14 @@ export class HrService {
     if (fields.length === 0 || fields.length !== fieldIds.size) {
       throw new HrInputError("至少发布一个字段，且字段不能重复。");
     }
+    if (input.personField && !fieldIds.has(input.personField)) throw new HrInputError("人员标识必须是已发布字段。");
     if (input.sortFields.some((field) => !fieldIds.has(field)) ||
         new Set(input.sortFields).size !== input.sortFields.length) {
       throw new HrInputError("分页排序字段必须是已发布字段，且不能重复。");
     }
     const descriptionOverride = input.description?.trim() || undefined;
     const dataset: PublishedDataset = {
+      aliases: input.aliases, grainType: input.grainType, personField: input.personField,
       id: object.name,
       schema: this.businessSchema,
       name: object.name,
@@ -155,16 +162,29 @@ export class HrService {
   publishRelation(relation: PublishedRelation): void {
     const from = this.catalog.findDataset(relation.fromDataset);
     const to = this.catalog.findDataset(relation.toDataset);
-    if (relation.fromDataset === relation.toDataset || !from?.fields.some(({ id }) => id === relation.fromField) ||
-        !to?.fields.some(({ id }) => id === relation.toField)) {
+    const keys = relationKeys(relation);
+    if (relation.fromDataset === relation.toDataset || keys.some((key) =>
+      !from?.fields.some(({ id }) => id === key.fromField) || !to?.fields.some(({ id }) => id === key.toField)) ||
+      new Set(keys.map(k => JSON.stringify([k.fromField, k.toField]))).size !== keys.length) {
       throw new HrInputError("联查需要两个不同的发布对象和已发布的匹配字段。");
     }
     this.catalog.saveRelation(relation);
   }
 
   publishMetric(metric: PublishedMetric): void {
-    if (!this.catalog.findDataset(metric.datasetId)?.fields.some(({ id }) => id === metric.field)) {
-      throw new HrInputError("统计指标需要已发布的对象和字段。");
+    const fields = this.catalog.findDataset(metric.datasetId)?.fields;
+    const measure = fields?.find(field => field.id === metric.field);
+    const condition = fields?.find(field => field.id === metric.condition?.field);
+    if (!measure || (metric.condition && !condition)) throw new HrInputError("统计指标需要已发布的对象和字段。");
+    if ((metric.op === "sum" || metric.op === "avg") && !numeric.test(measure.dataType))
+      throw new HrInputError("求和和平均需要数值字段。");
+    if (metric.condition && condition) {
+      try {
+        validateValue(condition, metric.condition.value);
+      } catch (error) {
+        if (error instanceof QueryError) throw new HrInputError(error.message);
+        throw error;
+      }
     }
     this.catalog.saveMetric(metric);
   }
@@ -212,18 +232,26 @@ export class HrService {
       const permit = grants.get(dataset.id);
       if (!permit) continue;
       const fields = dataset.fields.filter((field) => permit.has(field.id));
-      if (fields.length > 0) datasets.push({ ...dataset, fields });
+      if (fields.length > 0) datasets.push({ ...dataset, fields,
+        personField: dataset.personField && permit.has(dataset.personField) ? dataset.personField : undefined });
     }
     const allowedFields = new Map(datasets.map(({ id, fields }) => [id, new Set(fields.map((field) => field.id))]));
     const relations = this.catalog.relations().filter((relation) =>
-      allowedFields.get(relation.fromDataset)?.has(relation.fromField) &&
-      allowedFields.get(relation.toDataset)?.has(relation.toField));
-    const metrics = this.catalog.metrics().filter((metric) => allowedFields.get(metric.datasetId)?.has(metric.field));
+      relationKeys(relation).every(key => allowedFields.get(relation.fromDataset)?.has(key.fromField) &&
+        allowedFields.get(relation.toDataset)?.has(key.toField)));
+    const metrics = new Map<string, PublishedMetric[]>();
+    for (const metric of this.catalog.metrics()) {
+      const fields = allowedFields.get(metric.datasetId);
+      if (!fields?.has(metric.field) || (metric.condition && !fields.has(metric.condition.field))) continue;
+      const entries = metrics.get(metric.datasetId) ?? [];
+      entries.push(metric);
+      metrics.set(metric.datasetId, entries);
+    }
     return {
       departmentIds: departments.map((row) => String(row.DEPT_ID)),
       datasets: datasets.map((dataset) => ({
         ...dataset,
-        metrics: metrics.filter(({ datasetId }) => datasetId === dataset.id),
+        metrics: metrics.get(dataset.id) ?? [],
       })),
       relations,
     };
