@@ -1,9 +1,10 @@
 ARG NODE_IMAGE=node:24-bookworm-slim
 ARG NPM_REGISTRY=
 FROM ${NODE_IMAGE} AS build
+ARG NPM_REGISTRY
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN if [ -n "$NPM_REGISTRY" ]; then corepack pnpm config set registry "$NPM_REGISTRY"; fi && corepack pnpm install --frozen-lockfile
+RUN if [ -n "$NPM_REGISTRY" ]; then export COREPACK_NPM_REGISTRY="$NPM_REGISTRY"; corepack pnpm config set registry "$NPM_REGISTRY"; fi && corepack pnpm install --frozen-lockfile
 COPY app ./app
 COPY src ./src
 COPY tsconfig.json tsconfig.build.json vite.config.ts ./
