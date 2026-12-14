@@ -1,33 +1,33 @@
-# HR MCP Admin 0.2.0 部署说明
+# HR MCP Admin 1.0.0 部署说明
 
-交付平台为 **Linux / amd64**，镜像标签为 `hr-mcp-admin:0.2.0`。部署人员负责数据库连接、认证和持久化，业务管理员按 [管理员使用手册](README.md) 配表、授权和验收。
+交付平台为 **Linux / amd64**，镜像标签为 `semantic-query-mcp:1.0.0`。部署人员负责数据库连接、认证和持久化，业务管理员按 [管理员使用手册](README.md) 配表、授权和验收。
 
 ## 1. 交付内容
 
-完整离线包 `hr-mcp-admin-0.2.0-bundle.tar` 内含以下文件。镜像仅含应用，需另备 Docker 环境、可访问的达梦 8 实例和认证配置。
-
-| 文件 | 用途 |
-| --- | --- |
-| `README.md` | 发布、授权、指标、联查、使用示例与验收 |
-| `DEPLOY.md` | 本部署说明 |
-| `hr-mcp-admin-0.2.0-image.tar.gz` | Docker 镜像归档，88,295,129 字节 |
-| `SHA256SUMS.image` | 镜像归档的 SHA256 校验值 |
-
-镜像归档 SHA256 为 `2bba80b08224526a8347df88fce16729d9d5e4f630f1b4f9edd4014baf9cf946`。包外另有 `SHA256SUMS.bundle` 可用于校验传输完整性。
+[GitHub Release v1.0.0](https://github.com/2415383726/semantic-query-mcp/releases/tag/v1.0.0) 提供镜像归档 `semantic-query-mcp-v1.0.0-linux-amd64.tar.gz` 和对应的 `SHA256SUMS.txt`。需另备 Docker 环境、可访问的达梦 8 实例和认证配置。
 
 ## 2. 导入镜像
 
-在空目录中解开交付包，校验通过后导入镜像。如果只拿到镜像归档，可直接核对上述哈希并执行 `docker load`。
+下载同一版本的两个附件，在下载目录中校验并加载。
 
 ```sh
-# 如随附 SHA256SUMS.bundle，可先执行 sha256sum -c SHA256SUMS.bundle
-tar -xf hr-mcp-admin-0.2.0-bundle.tar
-sha256sum -c SHA256SUMS.image
-docker load -i hr-mcp-admin-0.2.0-image.tar.gz
-docker image inspect hr-mcp-admin:0.2.0 --format '{{.Os}}/{{.Architecture}}'
+sha256sum -c SHA256SUMS.txt && docker load -i semantic-query-mcp-v1.0.0-linux-amd64.tar.gz
+docker image inspect semantic-query-mcp:1.0.0 --format '{{.Os}}/{{.Architecture}}'
 ```
 
-macOS 可用 `shasum -a 256 -c SHA256SUMS.image`。Windows PowerShell 可用 `Get-FileHash .\hr-mcp-admin-0.2.0-image.tar.gz -Algorithm SHA256` 比对。Docker 需能运行 Linux amd64 容器。
+如果使用 `bash scripts/pack-release.sh 1.0.0` 生成的本地完整离线包，在空目录中执行以下命令。
+
+```sh
+sha256sum -c SHA256SUMS.bundle && tar -xf semantic-query-mcp-1.0.0-bundle.tar
+sha256sum -c SHA256SUMS.image && docker load -i semantic-query-mcp-1.0.0-linux-amd64.tar.gz
+```
+
+也可以在线拉取镜像，并为下文的启动命令设置本地标签。
+
+```sh
+docker pull ghcr.io/2415383726/semantic-query-mcp:1.0.0
+docker tag ghcr.io/2415383726/semantic-query-mcp:1.0.0 semantic-query-mcp:1.0.0
+```
 
 ## 3. 启动
 
@@ -37,7 +37,7 @@ macOS 可用 `shasum -a 256 -c SHA256SUMS.image`。Windows PowerShell 可用 `Ge
 docker run -d --name hr-mcp-admin \
   -p 127.0.0.1:3000:3000 \
   -e API_KEYS=local-test-only \
-  hr-mcp-admin:0.2.0
+  semantic-query-mcp:1.0.0
 ```
 
 此时只有 `demo_show_current_time`，没有 HR 工具和管理网页。
@@ -84,7 +84,7 @@ docker run -d --name hr-mcp-admin \
   -p 127.0.0.1:3000:3000 \
   -v hr-mcp-admin-data:/app/data \
   --restart unless-stopped \
-  hr-mcp-admin:0.2.0
+  semantic-query-mcp:1.0.0
 ```
 
 代理需转发 `/mcp`、`/admin/` 和 `/exports/` 下的请求，保留 MCP 流式响应。限制管理入口仅运维和管理员网络访问，避免在访问日志里记录下载路径和认证头。
@@ -244,6 +244,4 @@ Node 24 对内置 `node:sqlite` 的实验性提示，不影响使用。
 
 ## 10. 版本说明
 
-0.2.0 保留原有结构化查询，新增按名称查询、目录搜索、条件指标、复合联查、追问和导出重试。校验会拒绝放错层级的筛选参数。HR 模式隐藏时间演示工具。
-
-本地已用一次性达梦 8 数据验证权限、统计、联查、图表取数及 Excel 行数上限，发布镜像也已实际连接该数据库完成发布授权和人数查询。目标环境的查询计划、网关身份透传、客户端卡片展示和下载可达性仍需上线验收。
+1.0.0 保留统一查询入口，新增参数纠错、结构化修复提示和文本筛选（`contains`、`like`）。业务简写支持大小写匹配和空结果候选建议。升级后请刷新 MCP 工具清单，使用目标环境的达梦 8、网关和模型验证授权、查询、图表与导出。

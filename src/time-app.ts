@@ -11,7 +11,7 @@ export function createTimeServer(options: {
   hideDemo?: boolean;
 }): McpServer {
   const { html, timeZone, employeeId } = options;
-  const server = new McpServer({ name: "hr-mcp-admin", version: "0.2.0" });
+  const server = new McpServer({ name: "hr-mcp-admin", version: "1.0.0" });
 
   if (options.hideDemo) return server;
   server.registerResource(

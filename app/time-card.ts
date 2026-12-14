@@ -4,7 +4,7 @@ const result = document.getElementById("result")!;
 const status = document.getElementById("status")!;
 const time = document.querySelector<HTMLTimeElement>("#current-time")!;
 const timeZone = document.getElementById("time-zone")!;
-const app = new App({ name: "当前时间", version: "0.2.0" }, {}, { autoResize: true });
+const app = new App({ name: "当前时间", version: "1.0.0" }, {}, { autoResize: true });
 
 function showError() {
   result.hidden = true;
