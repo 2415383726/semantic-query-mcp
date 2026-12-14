@@ -7,6 +7,7 @@ type QueryValue = z.infer<typeof scalar>;
 type Comparison = "eq" | "ne" | "gt" | "gte" | "lt" | "lte";
 
 export type Filter =
+  | { field: string; op: "contains" | "like"; value: string }
   | { field: string; op: Comparison; value: QueryValue }
   | { field: string; op: "in" | "notIn"; value: QueryValue[] }
   | { field: string; op: "between"; value: [QueryValue, QueryValue] }
@@ -14,6 +15,7 @@ export type Filter =
   | { op: "and" | "or"; filters: Filter[] };
 
 const fieldFilterSchema = z.union([
+  z.strictObject({ field: identifier, op: z.enum(["contains", "like"]), value: z.string().min(1).max(256).regex(/\S/u) }),
   z.strictObject({ field: identifier, op: z.enum(["eq", "ne", "gt", "gte", "lt", "lte"]), value: scalar }),
   z.strictObject({ field: identifier, op: z.enum(["in", "notIn"]), value: z.array(scalar).min(1).max(250) }),
   z.strictObject({ field: identifier, op: z.literal("between"), value: z.tuple([scalar, scalar]) }),

@@ -4,7 +4,7 @@ import type { PreparedQuery, QueryColumn, QueryPlan } from "./query-compiler.js"
 import type { DbRow } from "./database.js";
 import { queryInputSchema, querySchema } from "./query-schema.js";
 import type { QueryInput, QuerySpec } from "./query-schema.js";
-import { resolveIntent } from "./intent.js";
+import { resolveIntent, suggestIntentValues } from "./intent.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { HrAccess, HrService } from "./service.js";
 
@@ -79,6 +79,7 @@ export interface QueryResponse {
   truncated?: boolean;
   nextCursor?: string;
   warning?: string;
+  suggestion?: Awaited<ReturnType<typeof suggestIntentValues>>;
   basis: QueryPlan["basis"];
   recommendedDisplay: "table" | "line" | "bar";
 }
@@ -147,6 +148,14 @@ export class QueryService {
     let reference = input.queryRef ?? cursor?.queryRef;
     const saved = reference && this.resolve(employeeId, reference);
     const access = await this.hr.access(employeeId);
+    const requested = input.query?.dataset;
+    if (input.query && requested && !access.datasets.some(d => d.id === requested)) {
+      const name = requested.toLowerCase();
+      const matches = access.datasets.filter(d => d.id.toLowerCase() === name);
+      if (matches.length > 1) throw new QueryError("对象标识有多个大小写匹配，请提供准确标识。", "AMBIGUOUS_NAME",
+        { path: "query.dataset", choices: matches.slice(0, 3).map(d => d.id) });
+      if (matches.length === 1) input.query.dataset = matches[0]!.id;
+    }
     const prepared = saved || {
       query: input.intent ? resolveIntent(input.intent, access) : input.query!, pinnedFields: {},
     };
@@ -182,6 +191,15 @@ export class QueryService {
     const { rows, truncated } = previewPage(plan, rawRows, pageSize);
     const queryRef = reference ?? this.#references.put(employeeId, plan.query);
     const result = { queryRef, ...info, rows, truncated };
+    if (!rawRows.length && input.intent?.filters) {
+      try {
+        const suggestion = await suggestIntentValues(this.hr, access, plan.query.query);
+        if (suggestion) return { ...result, suggestion };
+      } catch {
+        // Optional lookup must not turn a successful empty page into a failed query.
+        if (process.env.HR_TOOL_LOG === "1") console.info(JSON.stringify({ failure: "SUGGESTION_UNAVAILABLE" }));
+      }
+    }
     if (!truncated) return result;
     if (rows.length === 0) {
       return { ...result, warning: (info.warning ?? "") + "单条结果超出预览大小上限，请减少预览字段或导出 Excel。" };

@@ -9,7 +9,7 @@ const dataset = "ROSTER";
 const OWNER = "0001";
 const OTHER = "0002";
 
-async function fixture(t) {
+async function fixture(t, { empty = false } = {}) {
   const observed = [];
   const database = {
     async query(sql, binds = []) {
@@ -17,6 +17,7 @@ async function fixture(t) {
       if (sql.includes("MCP_HR_DATA_PERMISSION")) return [{ DEPT_ID: "010" }];
       observed.push({ sql, binds });
       if (sql.includes("SELECT DISTINCT")) return [{ VALUE: "正式" }];
+      if (empty) return [];
       if (sql.includes("GROUP BY")) {
         if (sql.includes("TRUNC")) return [{ HIRED_ON: "2025-02-01 00:00:00", people: 2 }];
         return [{ CATEGORY: "正式", people: 2 }, { CATEGORY: "合同", people: 1 }];
@@ -70,7 +71,11 @@ test("筛选候选值使用工号的部门范围，指南只提供有权读取�
   const values = await app.call("hr_get_filter_values", { dataset, field: "CATEGORY", search: "正_%" });
   assert.deepEqual(values.structuredContent.values, [{ value: "正式", label: "正式" }]);
   assert.deepEqual(app.observed[0].binds, ["010", "%正!_!%%"]);
-  assert.equal((await app.call("hr_get_filter_values", { dataset, field: "PSN_CODE" })).isError, true);
+  const disabled = await app.call("hr_get_filter_values", { dataset, field: "PSN_CODE", search: "科技" });
+  assert.equal(disabled.isError, true);
+  assert.equal(disabled.structuredContent.error.code, "FILTER_VALUES_DISABLED");
+  assert.match(disabled.content[0].text, /query.filter/u);
+  assert.equal(app.observed.length, 1);
   const glossary = await app.call("hr_learn", { topic: "glossary", dataset, term: "类别" });
   assert.deepEqual(glossary.structuredContent.definitions, [{ label: "人员类别", description: "人员类别口径" }]);
   const catalogGlossary = await app.call("hr_learn", { topic: "glossary", term: "人员" });
@@ -212,4 +217,131 @@ test("大目录与关键词检索有界分页，越权字段不进结果或联�
   assert.deepEqual(detail.joinPlan.paths, []);
   assert.ok(!JSON.stringify(detail).includes("PSN_CODE"));
   assert.equal((await call("hr_list_datasets", { search: "工号" })).structuredContent.matches.length, 1);
+});
+
+test("筛选参数错误返回修正提示，不丢弃条件执行查询", async (t) => {
+  const { call, observed } = await fixture(t);
+  const filter = { field: "CATEGORY", op: "eq", value: "正式" };
+  const query = { dataset, fields: ["PSN_CODE"] };
+  for (const [extra, expected] of [
+    [{ filter, filters: [filter] }, "query.filter"],
+    [{ limit: 10 }, "pageSize"],
+    [{ pageSize: 10 }, "pageSize"],
+  ]) {
+    const result = await call("hr_query", { query: { ...query, ...extra }, pageSize: 5 });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.error.expectedPath, expected);
+  }
+  for (const invalid of [[filter, filter], { ...filter, op: "unknown" }]) {
+    const result = await call("hr_query", { query: { ...query, filter: invalid } });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /query\.filter.*eq.*and.*or/u);
+    assert.equal(result.structuredContent.error.retryable, true);
+    assert.equal(result.structuredContent.error.example.op, "eq");
+  }
+  assert.equal(observed.length, 0);
+  const valid = await call("hr_query", { query: { ...query, filter }, pageSize: 10 });
+  assert.ok(valid.structuredContent.queryRef);
+  assert.ok(observed[0].binds.includes("正式"));
+});
+
+test("hr_query 仅忽略随 query 传入的空 intent，保留筛选并拒绝冲突", async (t) => {
+  const { call, observed } = await fixture(t);
+  const query = { dataset, fields: ["PSN_CODE"], filter: { field: "CATEGORY", op: "eq", value: "正式" } };
+  for (const intent of ["查科技部", [], { filters: [{ field: "类别", value: "合同" }] },
+    { dataset: "在职名册", fields: ["工号"] }]) {
+    const result = await call("hr_query", { query, intent });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.error.code, "INVALID_ARGUMENT");
+    assert.ok(!JSON.stringify(result).includes("查科技部"));
+  }
+  assert.equal((await call("hr_query", { intent: null })).isError, true);
+  assert.equal((await call("hr_query", { query: { ...query, filter: null }, intent: null })).isError, true);
+  assert.equal(observed.length, 0);
+  for (const intent of [null, "", {}]) {
+    const result = await call("hr_query", { query, intent });
+    assert.ok(result.structuredContent.queryRef);
+    assert.deepEqual(observed.at(-1).binds, ["010", "正式"]);
+  }
+  assert.equal(observed.length, 3);
+});
+
+test("规范化字符串、大小写、分页和比较操作符，保留权限与嵌套筛选", async (t) => {
+  const { call, observed } = await fixture(t);
+  const query = { dataset: "roster", fields: ["psn_code"], orderBy: [{ field: "psn_code", direction: "DESC" }] };
+  const filters = [
+    { field: "category", op: "equals", value: "正式" },
+    { field: "psn_code", op: ">=", value: "0001" },
+  ];
+  const result = await call("hr_query", { query: JSON.stringify({ ...query, filters: [{ op: "AND", filters }], limit: 1 }) });
+  assert.ok(result.structuredContent.nextCursor);
+  assert.deepEqual(observed[0].binds, ["010", "正式", "0001"]);
+  assert.match(observed[0].sql, /"CATEGORY" = \? AND .*"PSN_CODE" >= \?.*DESC LIMIT 2 OFFSET 0/u);
+  const follow = await call("hr_query", { queryRef: result.structuredContent.queryRef,
+    refine: { addFilter: { field: "CATEGORY", op: "==", value: '{"a":"b"}' } } });
+  assert.ok(follow.structuredContent.queryRef);
+  assert.deepEqual(observed[1].binds, ["010", "正式", "0001", '{"a":"b"}']);
+  for (const args of [
+    { query, pageSize: 1, limit: 2 },
+    { query: { ...query, limit: 51 } },
+    { query: { ...query, limit: 1 }, validateOnly: true },
+    { query: '{"dataset":"ROSTER","filter":{},"filter":{"field":"CATEGORY","op":"eq","value":"正式"}}' },
+    { query: { ...query, filters: [] } },
+    { query: { ...query, filters: [filters[0]], unknown: "x" } },
+  ]) assert.equal((await call("hr_query", args)).isError, true);
+  assert.equal(observed.length, 2);
+});
+
+test("contains 转义通配符，like 保留模式，拒绝非文本字段与空模式", async (t) => {
+  const { call, observed } = await fixture(t);
+  const search = (field, op, value) => call("hr_query", { query: { dataset, fields: ["PSN_CODE"], filter: { field, op, value } } });
+  const pattern = "科%_!'技";
+  const result = await search("CATEGORY", "contains", pattern);
+  assert.ok(result.structuredContent.queryRef);
+  assert.match(observed[0].sql, /LIKE \? ESCAPE '!'/u);
+  assert.ok(!observed[0].sql.includes(pattern));
+  assert.deepEqual(observed[0].binds, ["010", "%科!%!_!!'技%"]);
+  assert.ok((await search("CATEGORY", "LIKE", pattern)).structuredContent.queryRef);
+  assert.deepEqual(observed[1].binds, ["010", pattern]);
+  assert.equal((await search("HIRED_ON", "contains", "2026")).structuredContent.error.code, "TYPE_MISMATCH");
+  assert.equal((await search("CATEGORY", "like", "")).isError, true);
+  assert.equal((await search("HIDDEN", "contains", pattern)).isError, true);
+  assert.equal(observed.length, 2);
+});
+
+test("intent 混用别名、字段标识与编码映射，歧义不执行", async (t) => {
+  const { call, catalog, observed } = await fixture(t);
+  const source = catalog.findDataset(dataset);
+  source.aliases = ["花名册"];
+  const category = source.fields.find(f => f.id === "CATEGORY");
+  category.aliases = ["用工类型"];
+  category.valueLabels = { "01": "正式员工" };
+  catalog.saveDataset(source);
+  const intent = { dataset: "花名册", fields: ["psn_code", "人员类别"], filter: { field: "用工类型", op: "=", value: "正式员工" } };
+  const result = await call("hr_query", { query: {}, intent: JSON.stringify(intent) });
+  assert.ok(result.structuredContent.queryRef);
+  assert.deepEqual(observed[0].binds, ["010", "01"]);
+  category.valueLabels["02"] = "正式员工";
+  catalog.saveDataset(source);
+  const ambiguous = await call("hr_query", { intent });
+  assert.equal(ambiguous.structuredContent.error.action, "clarify");
+  assert.equal(ambiguous.structuredContent.error.path, "intent.filters.0.value");
+  assert.equal(ambiguous.structuredContent.error.retryable, false);
+  assert.equal((await call("hr_query", { intent: { ...intent, filter: { ...intent.filter, op: ">" } } })).isError, true);
+  assert.equal(observed.length, 1);
+});
+
+test("空明细只建议授权候选，保留其他条件，不自动重试或探测禁用字段", async (t) => {
+  const { call, observed } = await fixture(t, { empty: true });
+  const exact = { field: "工号", value: "0001" };
+  const intent = { dataset, fields: ["工号"], filters: [exact, { field: "人员类别", value: "正" }] };
+  const page = await call("hr_query", { intent });
+  assert.deepEqual(page.structuredContent.rows, []);
+  assert.deepEqual(page.structuredContent.suggestion.choices, [{ value: "正式", label: "正式" }]);
+  assert.match(page.content[0].text, /请用户确认/u);
+  assert.deepEqual(observed[0].binds, ["010", "0001", "正"]);
+  assert.deepEqual(observed[1].binds, ["010", "0001", "%正%"]);
+  await call("hr_query", { intent: { ...intent, filters: [exact] } });
+  await call("hr_query", { intent, validateOnly: true });
+  assert.equal(observed.length, 3);
 });

@@ -116,7 +116,7 @@ docker run -d --name hr-mcp-admin \
 | `HOST` / `PORT` | 否 | 镜像已设 `HOST=0.0.0.0`，`PORT` 默认 `3000` |
 | `NODE_OPTIONS` | 否 | 旧达梦按需设置 `--openssl-legacy-provider` |
 | `HR_INLINE_SCHEMA` | 否 | 默认复用本地 Schema 定义。宿主无法解析 `$ref` 时设置为 `1` 并重新创建容器、刷新工具清单 |
-| `HR_TOOL_LOG` | 否 | 设 `1` 记录工具名、HTTP 状态和耗时，另记业务错误类别，不输出工具参数 |
+| `HR_TOOL_LOG` | 否 | 设 `1` 记录工具名、HTTP 状态和耗时，另记业务错误类别、处理建议和参数规范化规则名（fixes）。hr_query 同时收到 query 对象和 intent 时记录 intentType 和 ignoredEmptyIntent，不输出参数值 |
 
 **认证方式** 根据网关能力选用。密钥模式仅供可信服务使用，调用方可用 `X-Employee-Id` 指定工号。普通用户建议通过网关按登录身份透传令牌，配置 `INTROSPECT_URL` 并删除示例 `API_KEYS` 行。两者同时启用时，请求带 `X-API-Key` 将优先校验密钥。令牌格式见 [MCP 调用示例](README.md#mcp-调用示例)。
 

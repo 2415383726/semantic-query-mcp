@@ -92,6 +92,12 @@ export function compileFilter(
   }
   const field = fieldSql(filter.field);
   switch (filter.op) {
+    case "contains":
+      binds.push("%" + filter.value.replace(/[!%_]/gu, "!$&") + "%");
+      return field + " LIKE ? ESCAPE '!'";
+    case "like":
+      binds.push(filter.value);
+      return field + " LIKE ?";
     case "isNull":
       return `${field} IS NULL`;
     case "isNotNull":
@@ -242,11 +248,25 @@ export function compileQuery(
     const qualified = sources
       .filter((source) => id.startsWith(source.dataset.id + "."))
       .sort((left, right) => right.dataset.id.length - left.dataset.id.length)[0];
-    if (qualified) return pin(id, qualified, id.slice(qualified.dataset.id.length + 1));
-    if (primary.dataset.fields.some((field) => field.id === id)) return pin(id, primary, id);
-    const joined = sources.slice(1).filter((source) => source.dataset.fields.some((field) => field.id === id));
+    if (qualified) {
+      const name = id.slice(qualified.dataset.id.length + 1);
+      if (qualified.dataset.fields.some(f => f.id === name)) return pin(id, qualified, name);
+    }
+    if (!qualified && primary.dataset.fields.some((field) => field.id === id)) return pin(id, primary, id);
+    const joined = qualified ? [] : sources.slice(1).filter((source) => source.dataset.fields.some((field) => field.id === id));
     if (joined.length === 1) return pin(id, joined[0]!, id);
     if (joined.length > 1) throw new QueryError(`字段 ${id} 在多个联查对象中都存在，请使用“对象标识.字段标识”指定来源。`);
+    const folded = id.toLowerCase();
+    const matches = sources.flatMap(source => source.dataset.fields
+      .filter(f => (!qualified && f.id.toLowerCase() === folded) ||
+        (source.dataset.id + "." + f.id).toLowerCase() === folded)
+      .map(field => ({ source, field })));
+    if (matches.length > 1) throw new QueryError("字段大小写有多个匹配，请指定准确的对象和字段标识。", "AMBIGUOUS_NAME");
+    if (matches.length === 1) {
+      const { source, field } = matches[0]!;
+      return pin(id, source, field.id);
+    }
+    if (qualified) return pin(id, qualified, id.slice(qualified.dataset.id.length + 1));
     return pin(id, primary, id);
   };
 
@@ -315,6 +335,9 @@ export function compileQuery(
     if ("filters" in filter) return filter.filters.forEach(checkFilter);
     if ("value" in filter) {
       const field = resolveField(filter.field).field;
+      if ((filter.op === "contains" || filter.op === "like") && !/CHAR|CLOB|TEXT/iu.test(field.dataType)) {
+        throw new QueryError("contains 和 like 仅适用于文本字段，请核对字段类型。", "TYPE_MISMATCH");
+      }
       for (const value of Array.isArray(filter.value) ? filter.value : [filter.value]) validateValue(field, value);
     }
   }

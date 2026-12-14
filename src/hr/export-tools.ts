@@ -6,7 +6,8 @@ import type { ExportService, ExportStatus } from "./export-service.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { QueryService } from "./query-service.js";
 import { intentSchema } from "./query-schema.js";
-import { failureFor, toolFailure } from "./tool-response.js";
+import { normalizeExport } from "./query-normalize.js";
+import { failureFor, invalidInput, toolFailure, toolInput } from "./tool-response.js";
 
 type ExportTools = Pick<ExportService<never>, "enqueue" | "status" | "downloadPath">;
 const exportIdSchema = z.uuid();
@@ -45,10 +46,12 @@ export function registerExportTools(
     {
       title: "导出查询结果为 Excel",
       description: "按 queryRef 或 intent 导出完整 Excel。重试沿用 requestId，最多等待 5 秒。",
-      inputSchema: exportInput,
+      inputSchema: toolInput(exportInput, normalizeExport),
     },
-    async ({ queryRef, intent, waitSeconds = 0, requestId }) => {
+    async (input) => {
       if (!employeeId) return toolFailure("需要已认证的工号。");
+      if (!input.success) return invalidInput(input.error, "hr_export_query");
+      let { queryRef, intent, waitSeconds = 0, requestId } = input.data;
       try {
         if (intent && queries) queryRef = (await queries.execute(employeeId, { intent, validateOnly: true })).queryRef;
         if (!queryRef) return toolFailure("请提供查询引用。");

@@ -93,3 +93,32 @@ test("未超过别名上限的字段保持原标识作为 SQL 别名", async () 
   assert.equal(plan.columnAliases.PSN_CODE, "PSN_CODE");
   assert.match(plan.sql, /AS "PSN_CODE"/u);
 });
+
+test("执行模糊查询、追问和重查时，通配符处理与部门授权始终生效", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`
+    ATTACH ':memory:' AS HR_FIX;
+    CREATE TABLE HR_FIX.ROSTER (PSN_CODE TEXT, DEPT_ID TEXT, NAME TEXT);
+    INSERT INTO HR_FIX.ROSTER VALUES
+      ('01', '010', '科技%_!部'), ('02', '010', '科技研发部'), ('03', '020', '科技%_!部');
+  `);
+  const source = published(PRIMARY, ["PSN_CODE", "NAME"]);
+  const access = { datasets: [source], departmentIds: ["010"] };
+  const service = new QueryService({
+    access: async () => access,
+    database: { query: async (sql, binds) => db.prepare(sql).all(...binds) },
+  });
+  const query = { dataset: PRIMARY, fields: ["PSN_CODE"], filter: { field: "name", op: "like", value: "科技%部" } };
+  const page = await service.execute(EMPLOYEE, { query });
+  assert.deepEqual(page.rows.map(row => row.PSN_CODE), ["01", "02"]);
+  const detail = await service.execute(EMPLOYEE, {
+    queryRef: page.queryRef, refine: { addFilter: { field: "NAME", op: "contains", value: "%_!" } },
+  });
+  assert.deepEqual(detail.rows, [{ PSN_CODE: "01" }]);
+  access.departmentIds = [];
+  assert.deepEqual((await service.execute(EMPLOYEE, { queryRef: detail.queryRef })).rows, []);
+  source.fields = source.fields.filter(f => f.id !== "NAME");
+  await assert.rejects(service.execute(EMPLOYEE, { queryRef: page.queryRef }), /无访问权限/u);
+});

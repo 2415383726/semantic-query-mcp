@@ -1,19 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { qualifiedName } from "./database.js";
-import type { SqlValue } from "./database.js";
-import {
-  accessibleDataset,
-  accessibleField,
-  columnSql,
-  departmentFilter,
-  validateValue,
-  QueryError,
-} from "./query-compiler.js";
+import { accessibleDataset, QueryError } from "./query-compiler.js";
+import { filterValues } from "./filter-values.js";
 import type { HrService } from "./service.js";
 import { examples } from "./discovery.js";
 import { equalities } from "./query-schema.js";
-import { toolFailure } from "./tool-response.js";
+import { failureFor, toolFailure } from "./tool-response.js";
 
 const topics = {
   quickstart: [
@@ -40,6 +32,8 @@ const topics = {
   filters: [
     "发布视图已提供人员类别、状态等显示值时，可以直接用这些值筛选。",
     "不清楚实际写法时，先确认对象详情中的字段已启用候选值，再调用 hr_get_filter_values。",
+    "文本包含用 contains（% 和 _ 按字面匹配），like 模式中 % 匹配任意长度、_ 匹配一个字符。不要把等值条件改成模糊查询。",
+    "intent.filters 是等值条件数组，多个条件同时满足。字段可混用业务名、别名和标识。候选值需要用户确认。",
     "常见筛选包括 eq、in、between、isNull。使用 {op:'and',filters:[…]} 或 {op:'or',filters:[…]} 组合条件。",
   ],
   statistics: [
@@ -50,14 +44,12 @@ const topics = {
   ],
 } as const;
 
-const MAX_FILTER_VALUES = 20;
-
 export function registerAssistanceTools(server: McpServer, hr: HrService, employeeId?: string): void {
   server.registerTool(
     "hr_get_filter_values",
     {
       title: "查找筛选候选值",
-      description: "按名称或编码搜索已启用字段的可见值。",
+      description: "先用 hr_describe_dataset 确认目标字段 filterValues 为 true，才可按名称或编码搜索可见值。",
       inputSchema: z.strictObject({
         dataset: z.string().min(1).max(256),
         field: z.string().min(1).max(256),
@@ -70,58 +62,14 @@ export function registerAssistanceTools(server: McpServer, hr: HrService, employ
       if (!employeeId) return toolFailure("需要已认证的工号。");
       try {
         const access = await hr.access(employeeId);
-        const source = accessibleDataset(access, dataset);
-        const selected = accessibleField(source, field);
-        if (!selected.filterValues) return toolFailure("该字段未启用候选值查询。");
-        const alias = "C";
-        const expression = columnSql(alias, selected.name);
-        const binds: SqlValue[] = [];
-        const scope = departmentFilter(source, alias, [...new Set(access.departmentIds)], binds);
-        const predicates = [expression + " IS NOT NULL"];
-        if (scope) predicates.push(scope);
-        for (const filter of filters ?? []) {
-          const target = accessibleField(source, filter.field);
-          validateValue(target, filter.value);
-          predicates.push(columnSql(alias, target.name) + " = ?");
-          binds.push(filter.value);
-        }
-        const labels = new Map(Object.entries(selected.valueLabels ?? {}));
-        if (search) {
-          const codes = [...labels]
-            .filter(([, label]) => label.toLowerCase().includes(search.toLowerCase()))
-            .map(([code]) => code);
-          const cast = "CAST(" + expression + " AS VARCHAR(4000))";
-          const matchCodes = codes.length ? " OR " + cast + " IN (" + codes.map(() => "?").join(", ") + ")" : "";
-          predicates.push("(LOWER(" + cast + ") LIKE LOWER(?) ESCAPE '!'" + matchCodes + ")");
-          binds.push("%" + search.replace(/[!%_]/gu, "!$&") + "%", ...codes);
-        }
-        const sql =
-          "SELECT DISTINCT " +
-          expression +
-          ' AS "VALUE" FROM ' +
-          qualifiedName(source.schema, source.name) +
-          ' "C" WHERE ' +
-          predicates.join(" AND ") +
-          ' ORDER BY "VALUE" LIMIT ' +
-          (MAX_FILTER_VALUES + 1);
-        const result = await hr.database.query(sql, binds);
-        const values = result
-          .slice(0, MAX_FILTER_VALUES)
-          .flatMap<{ value: string | number; label: string }>(({ VALUE }) => {
-            const value = typeof VALUE === "bigint" ? VALUE.toString() : VALUE;
-            if (typeof value === "number" && Number.isFinite(value))
-              return [{ value, label: labels.get(String(value)) ?? String(value) }];
-            if (typeof value === "string" && value.length <= 256) return [{ value, label: labels.get(value) ?? value }];
-            return [];
-          });
-        const truncated = result.length > values.length;
+        const { values, truncated } = await filterValues(hr, access, dataset, field, search, filters);
         const text = truncated ? "请使用更具体的候选值关键词。" : "候选值已返回。";
         return {
           content: [{ type: "text", text: text + JSON.stringify(values) }],
           structuredContent: { values, truncated },
         };
       } catch (error) {
-        return toolFailure(error instanceof QueryError ? error.message : "暂时无法读取筛选候选值。");
+        return failureFor(error, "暂时无法读取筛选候选值。");
       }
     },
   );

@@ -132,6 +132,10 @@ test("Excel 导出工具通过 MCP 创建任务，下载链接无需凭证且过
     return JSON.parse(payload).result;
   }
 
+  const invalid = await call("hr_export_query", { queryRef, limit: 10 });
+  assert.equal(invalid.isError, true);
+  assert.equal(invalid.structuredContent.error.action, "correct_arguments");
+  assert.ok(!invalid.content[0].text.includes("pageSize"));
   const { structuredContent: queued } = await call("hr_export_query", { queryRef });
   assert.equal(queued.status, "queued");
   assert.equal((await call("hr_get_export_status", { exportId: queued.exportId }, "0002")).isError, true);
